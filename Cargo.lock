@@ -248,7 +248,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cavectl"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "caveman-client"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "anyhow",
  "argon2",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "caveman-runtime"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "caveman-transport"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "axum",
  "axum-core",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "caveman-windows"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

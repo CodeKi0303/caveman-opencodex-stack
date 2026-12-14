@@ -303,6 +303,19 @@ fn exercise_network(h: HWND, row: &crate::ssh::Pod) -> Result<()> {
     Ok(())
 }
 
+// A hosted runner's desktop can be smaller than the 200% DPI test
+// surface. Let the hidden fixture grow beyond that desktop without
+// changing real window sizes or skipping the high-DPI layout checks.
+unsafe extern "system" fn form_test_proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if message == WM_GETMINMAXINFO && l != 0 {
+        let limits = unsafe { &mut *(l as *mut MINMAXINFO) };
+        limits.ptMaxTrackSize.x = limits.ptMaxTrackSize.x.max(scale(layout::WIDTH) + 256);
+        limits.ptMaxTrackSize.y = limits.ptMaxTrackSize.y.max(scale(layout::HEIGHT) + 256);
+        return 0;
+    }
+    unsafe { proc(h, message, w, l) }
+}
+
 fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
     let h = window(
         &format!(
@@ -310,10 +323,17 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
             std::process::id()
         ),
         "Form test",
-        Some(proc),
+        Some(form_test_proc),
         Some((scale(layout::WIDTH), scale(layout::HEIGHT))),
     )?;
     assert!(!h.is_null());
+    let mut frame = RECT::default();
+    assert_ne!(unsafe { GetClientRect(h, &mut frame) }, 0);
+    assert_eq!(
+        (frame.right, frame.bottom),
+        (scale(layout::WIDTH), scale(layout::HEIGHT)),
+        "unexpected hidden test surface at {dpi} DPI"
+    );
     let mut form = Form {
         h,
         normal: font(16, 400),

@@ -2,13 +2,13 @@
 
 **[OpenCodex 대시보드와 사용자별 원격 PC 연결 안내](docs/V2-PERSONAL.md)** · [Windows 제어창](docs/V2-WINDOWS.md) · [Linux](docs/V2-LINUX.md)
 
-개인용 Linux 서버 한 대에 사용자별 AI 게이트웨이를 설치하고 Windows에서 연결을 관리합니다. 이 버전은 **v2.0.0-alpha.1 시험판**입니다. 기존 v1 서비스와 별도 이름·포트·저장소를 사용하세요.
+개인용 Linux 서버 한 대에 사용자별 AI 게이트웨이를 설치하고 Windows에서 연결을 관리합니다. 이 버전은 **v2.0.0-alpha.2 시험판**입니다. 기존 v1 서비스와 별도 이름·포트·저장소를 사용하세요.
 
 설치 직후 **연결 검사 → Pod 외부 통신 설정**에서 DNS와 HTTPS를 확인하고, **실제 Codex 요청…**에서 승인하면 실제 모델의 응답까지 확인할 수 있습니다. 등록된 기기는 **내 연결**에서도 실요청을 시험할 수 있습니다.
 
 ## Windows ZIP에서 시작하기
 
-[Windows x64 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.1/caveman-windows-x86_64.zip) · [모든 다운로드와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.1)
+[Windows x64 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.2/caveman-windows-x86_64.zip) · [모든 다운로드와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.2)
 
 ZIP 전체를 한 폴더에 풀고 `ControlRoom.exe`를 여세요. 이전 버전의 제어창이 열려 있으면 먼저 닫으세요.
 

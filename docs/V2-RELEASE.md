@@ -1,8 +1,8 @@
 # Caveman v2 릴리스
 
-## v2.0.0-alpha.1 설치 파일
+## v2.0.0-alpha.2 설치 파일
 
-[GitHub 프리릴리스](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.1)에서 사용 환경에 맞는 파일을 받으세요.
+[GitHub 프리릴리스](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.2)에서 사용 환경에 맞는 파일을 받으세요.
 
 | 파일 | 용도 |
 | --- | --- |
@@ -32,11 +32,11 @@ sha256sum -c SHA256SUMS
 - [Windows 제어창](V2-WINDOWS.md)에서 SSH 연결, Pod 설치, 방화벽 및 실제 Codex 요청 검사를 안내합니다.
 - [원격 PC 관리](V2-PERSONAL.md)에서 개인 프로필로 WSL과 SSH 대상을 등록하는 방법을 확인하세요.
 - Linux에서만 설치할 때는 빈 디렉터리에 `tar -xzf caveman-linux-x86_64.tar.gz`로 풀고 `bash scripts/v2/install-linux.sh --client --check`로 환경을 확인합니다. 서버는 [Linux 운영 안내](V2-LINUX.md)를 참고하세요.
-- Pod를 수동으로 로드할 때는 `podman load -i server.oci.tar`를 실행하고 `localhost/caveman-stack:v2.0.0-alpha.1`을 선택합니다.
+- Pod를 수동으로 로드할 때는 `podman load -i server.oci.tar`를 실행하고 `localhost/caveman-stack:v2.0.0-alpha.2`을 선택합니다.
 - 이번 시험판은 Windows 실행 파일에 별도 프로젝트 코드 서명을 적용하지 않았습니다. WebView2 구성 요소에는 Microsoft 배포본과 고지문이 포함됩니다.
 
 ### 개발자용 참고
 
 `Cargo.lock`은 Rust 의존성을 고정합니다. Windows 대시보드를 새로 빌드할 때는 저장소 루트에서 `scripts/v2/build-dashboard.ps1`을 먼저 실행하세요. 제어창이 확인하는 Linux 유틸리티, 컨테이너 이미지 및 대시보드 해시는 해당 배포 파일과 일치해야 합니다. 패키지 교체 후에는 해시와 이미지 태그를 검증하고 제어창을 다시 빌드합니다.
 
-이 태그의 검증된 사전 빌드 파일은 태그에 포함된 `release/v2.0.0-alpha.1/SHA256SUMS`로도 확인할 수 있습니다. 기존 운영 브랜치 및 정식 배포 채널과 구분하여 사용하세요.
+이 태그의 검증된 사전 빌드 파일은 태그에 포함된 `release/v2.0.0-alpha.2/SHA256SUMS`로도 확인할 수 있습니다. 기존 운영 브랜치 및 정식 배포 채널과 구분하여 사용하세요.
