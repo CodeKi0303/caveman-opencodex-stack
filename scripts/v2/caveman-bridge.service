@@ -1,0 +1,16 @@
+# Managed by the Caveman v2 Linux installer
+[Unit]
+Description=Caveman loopback bridge
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/caveman-client bridge
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

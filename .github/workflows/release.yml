@@ -1,0 +1,117 @@
+name: Caveman v2 release
+
+on:
+  push:
+    tags: ['v2.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: caveman-v2-publish
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      prebuilt: ${{ steps.mode.outputs.prebuilt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate the explicit version tag
+        shell: bash
+        run: |
+          pattern='^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ $pattern && ${#GITHUB_REF_NAME} -le 128 ]] || {
+            echo 'Expected v2.MINOR.PATCH with an optional prerelease suffix'
+            exit 1
+          }
+
+      - name: Check for an independently packaged prerelease
+        id: mode
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-* && -s "release/$GITHUB_REF_NAME/SHA256SUMS" ]]; then
+            echo 'prebuilt=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'prebuilt=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  verify:
+    needs: version
+    uses: ./.github/workflows/check.yml
+    with:
+      export_image: true
+
+  publish:
+    needs: [version, verify]
+    # A prerelease with a committed manifest uses the exact offline bundle.
+    # Run the full checks above, without publishing a second build or GHCR tag.
+    if: needs.version.outputs.prebuilt != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v2-*
+          merge-multiple: true
+          path: release
+      - name: Import the tested image and verify release files
+        working-directory: release
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
+          test -s ControlRoom-Setup.exe
+          tar -tzf caveman-linux-x86_64.tar.gz >/dev/null
+          unzip -tq caveman-windows-x86_64.zip
+          podman load -i server.oci.tar
+          podman image exists localhost/caveman-stack:v2-test
+      - name: Push the versioned server image and selected channels
+        working-directory: release
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          CHANNELS: ${{ vars.CAVEMAN_PUBLISH_CHANNELS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          aliases=()
+          if [[ "$GITHUB_REF_NAME" != *-* ]]; then
+            case "$CHANNELS" in
+              ''|none) ;;
+              stable|latest) aliases+=("$CHANNELS") ;;
+              both) aliases+=(stable latest) ;;
+              *) echo 'CAVEMAN_PUBLISH_CHANNELS must be none, stable, latest or both'; exit 1 ;;
+            esac
+          fi
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/ghcr-auth.json"
+          trap 'rm -f "$REGISTRY_AUTH_FILE"' EXIT
+          printf '%s' "$REGISTRY_TOKEN" | podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          podman push --digestfile "$RUNNER_TEMP/digest" localhost/caveman-stack:v2-test "docker://$image:$GITHUB_REF_NAME"
+          digest=$(cat "$RUNNER_TEMP/digest")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf '%s@%s\n' "$image" "$digest" > IMAGE-DIGEST.txt
+          for alias in "${aliases[@]}"; do
+            podman push --digestfile "$RUNNER_TEMP/alias-digest" localhost/caveman-stack:v2-test "docker://$image:$alias"
+            test "$(cat "$RUNNER_TEMP/alias-digest")" = "$digest"
+          done
+      - name: Publish release archives, installer and digests
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets=(ControlRoom-Setup.exe caveman-windows-x86_64.zip caveman-linux-x86_64.tar.gz IMAGE-DIGEST.txt)
+          sha256sum "${assets[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          options=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Caveman $GITHUB_REF_NAME")
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "${options[@]}" "${assets[@]}" SHA256SUMS

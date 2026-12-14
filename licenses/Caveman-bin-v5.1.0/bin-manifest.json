@@ -1,0 +1,11 @@
+{
+  "release": "bin-v5.1.0",
+  "artifacts": {
+    "caveman-proxy": "8176ea35e26813eb6aa5c4aa3e1dc7c0e1f408da68db937ea48a09bb33b43b53",
+    "caveman-engine": "40e8649e16bd1dce56e6aa9e5b41eadbd7ddd50b754c37eaf13e9943c2693c11",
+    "caveman-mcp": "281f753e9f1e05997306e3a2d3a89a7c598f740c7f25436658a6b7be04ed1fcd",
+    "cavemem": "ef8c2062ac561b65c6c20caa563a6ae97e2440ceec16fb2a23f1e58e0b5743e1",
+    "caveman-browse": "469529f8594c4fa27890cf5c201a560a0513a385a4b5e56de3962018525c818f",
+    "caveman-shrink": "ffbd5149ca72aa5ef8169c9b7707699205146864accbd581e3d8ae9908d19ea1"
+  }
+}

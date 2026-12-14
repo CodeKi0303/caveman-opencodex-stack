@@ -1,0 +1,6 @@
+&[
+    ("OpenCodexDashboard.exe", "eaba3131ebbce58b6db10d2288b9a033624100892a78afee74e64aa0a016bf13"),
+    ("Microsoft.Web.WebView2.WinForms.dll", "ad7fa76950f997368c17e8cc83cbaa2e75f8f9b4e66ad793ced7db82cb66caec"),
+    ("Microsoft.Web.WebView2.Core.dll", "43319abb99f77a74cc7e05c987e8e3dc9029bfd95bb2bbb9eef61c4976998313"),
+    ("WebView2Loader.dll", "37996d81f0f3a13e93549f74f722fce25d70b00e93e4a470c34b75d7231bfd1d"),
+]

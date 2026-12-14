@@ -1,0 +1,16 @@
+{
+  "name": "caveman-stack-runtime",
+  "private": true,
+  "version": "2.0.0-alpha.1",
+  "dependencies": {
+    "@bitkyc08/opencodex": "2.100.22",
+    "@caveman-ai/cli": "5.1.0",
+    "@openai/codex": "0.177.3",
+    "bun": "1.4.4"
+  },
+  "overrides": {
+    "@bitkyc08/opencodex": {
+      "bun": "$bun"
+    }
+  }
+}

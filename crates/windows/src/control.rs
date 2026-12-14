@@ -1,0 +1,1444 @@
+//! ControlRoom.exe is an on-demand window, independent of Bridge.exe.
+//! All potentially blocking client or SSH operations run on worker threads.
+use crate::{
+    admin::{self, Action},
+    monitor::Status,
+    native::*,
+    restart,
+};
+use anyhow::{Context, Result, ensure};
+use caveman_client as client;
+use std::{
+    ffi::OsString,
+    os::windows::{ffi::OsStringExt, process::CommandExt},
+    path::PathBuf,
+    process::{Command, Stdio},
+    ptr::{null, null_mut},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicI32, Ordering},
+    },
+    time::Duration,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::{
+        SystemInformation::GetSystemDirectoryW, SystemServices::SS_NOPREFIX,
+        Threading::CREATE_NO_WINDOW,
+    },
+    UI::{
+        Controls::{BST_CHECKED, Dialogs::*, EM_SETLIMITTEXT},
+        HiDpi::GetDpiForSystem,
+        Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus},
+        WindowsAndMessaging::*,
+    },
+};
+use zeroize::Zeroizing;
+
+mod lan;
+mod layout;
+mod live;
+mod pc;
+mod setup;
+#[cfg(test)]
+mod tests;
+mod win_cli;
+use layout::Form;
+
+static FAILED: AtomicBool = AtomicBool::new(false);
+static DPI: AtomicI32 = AtomicI32::new(96);
+static BUSY: AtomicBool = AtomicBool::new(false);
+static PAGE: AtomicI32 = AtomicI32::new(LOCAL);
+static DISTROS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+const CLIENTS: i32 = 12;
+const SCAN: i32 = 301;
+const PC_TARGET: i32 = 302;
+const PC_STATUS: i32 = 303;
+const PC_SYNC: i32 = 304;
+const PC_VERSION: i32 = 305;
+const PC_INSTALL: i32 = 306;
+const PC_UPDATE: i32 = 307;
+const PC_APPLY: i32 = 308;
+const PC_RESTORE: i32 = 309;
+const PC_COMPRESS: i32 = 310;
+const PC_DIRECT: i32 = 311;
+const PC_USER: i32 = 442;
+const WINDOWS_VERSION: i32 = 488;
+const WINDOWS_CLI: i32 = 489;
+const WINDOWS_UPDATE: i32 = 490;
+const ISSUE_DEVICE: i32 = 312;
+const ISSUE_PATH: i32 = 313;
+const ISSUE_PASS: i32 = 314;
+const ISSUE: i32 = 315;
+const ISSUE_ADMIN: i32 = 316;
+const ISSUE_HINT: i32 = 447;
+const RELEASES: i32 = 119;
+const ADMIN_PORT: i32 = 225;
+const ADMIN_OPEN: i32 = 117;
+const ADMIN_COPY: i32 = 118;
+
+const FINISHED: u32 = WM_APP + 5;
+const TITLE: i32 = 5;
+const LANG: i32 = 6;
+const LOCAL: i32 = 7;
+const REMOTE: i32 = 8;
+const STATE: i32 = 9;
+const SUMMARY: i32 = 10;
+const OUTPUT: i32 = 11;
+const PICK: i32 = 101;
+const PATH: i32 = 102;
+const PASSWORD: i32 = 103;
+const IMPORT: i32 = 104;
+const PROFILES: i32 = 105;
+const ACTIVATE: i32 = 106;
+const REMOVE: i32 = 107;
+const COMPRESS: i32 = 108;
+const STARTUP: i32 = 109;
+const RECONNECT: i32 = 110;
+const APPLY: i32 = 111;
+const SYNC: i32 = 112;
+const RESTORE: i32 = 113;
+const CODEX: i32 = 114;
+const CLAUDE: i32 = 115;
+const RESTART: i32 = 116;
+const DEST: i32 = 201;
+const POD: i32 = 202;
+const BIND: i32 = 203;
+const FORWARD: i32 = 204;
+const IMAGE: i32 = 205;
+const VERSION: i32 = 206;
+const DEVICE: i32 = 207;
+const CALLBACK: i32 = 208;
+const FIRST_ADMIN: i32 = 210;
+const ACTIONS: [Action; 14] = [
+    Action::List,
+    Action::Status,
+    Action::Install,
+    Action::Start,
+    Action::Stop,
+    Action::Restart,
+    Action::Update,
+    Action::Rollback,
+    Action::HostStatus,
+    Action::HostUpdate,
+    Action::Devices,
+    Action::Revoke,
+    Action::Login,
+    Action::Callback,
+];
+
+fn scale(x: i32) -> i32 {
+    (x * DPI.load(Ordering::Relaxed) + 48) / 96
+}
+fn item(h: HWND, id: i32) -> HWND {
+    unsafe { GetDlgItem(h, id) }
+}
+fn set(h: HWND, id: i32, value: &str) {
+    unsafe {
+        SetDlgItemTextW(h, id, wide(value).as_ptr());
+    }
+}
+fn text(h: HWND, id: i32) -> String {
+    unsafe {
+        let mut buffer = Zeroizing::new(vec![0u16; GetWindowTextLengthW(item(h, id)) as usize + 1]);
+        let n = GetDlgItemTextW(h, id, buffer.as_mut_ptr(), buffer.len() as i32);
+        String::from_utf16_lossy(&buffer[..n as usize])
+    }
+}
+fn check(h: HWND, id: i32, on: bool) {
+    unsafe {
+        SendMessageW(item(h, id), BM_SETCHECK, on as usize, 0);
+    }
+}
+fn checked(h: HWND, id: i32) -> bool {
+    unsafe { SendMessageW(item(h, id), BM_GETCHECK, 0, 0) == BST_CHECKED as isize }
+}
+
+const HEADER: i32 = 13;
+const DESCRIPTION: i32 = 14;
+const NOTICE: i32 = 15;
+const CONNECT: i32 = 16;
+const DASH: i32 = 17;
+const SAVED: i32 = 18;
+const APPS: i32 = 19;
+const PODS: i32 = 20;
+const PREPARE: i32 = 21;
+const NEW_POD: i32 = 22;
+const ACCESS: i32 = 23;
+const MAINTENANCE: i32 = 24;
+const ISSUE_PAGE: i32 = 25;
+const TRANSFER: i32 = 26;
+const PERSONAL: i32 = 27;
+const DELETE_PAGE: i32 = 28;
+const TO_DELETE: i32 = 464;
+const DELETE_DETAILS: i32 = 465;
+const DELETE_IMPACT: i32 = 466;
+const DELETE_STORAGE: i32 = 467;
+const DELETE_LABEL: i32 = 468;
+const DELETE_NAME: i32 = 469;
+const DELETE_CANCEL: i32 = 470;
+const DELETE_CONFIRM: i32 = 471;
+const NETWORK_PAGE: i32 = 29;
+const OUTBOUND_PAGE: i32 = 30;
+const NET_EXTERNAL: i32 = 501;
+const NET_EGRESS: i32 = 502;
+const NET_LIVE: i32 = 503;
+const OUT_SOURCE: i32 = 504;
+const OUT_STATE: i32 = 505;
+const OUT_DNS: i32 = 506;
+const OUT_HTTPS: i32 = 507;
+const OUT_NOTICE: i32 = 508;
+const OUT_ALLOW: i32 = 509;
+const OUT_REVOKE: i32 = 510;
+const OUT_BACK: i32 = 511;
+const OUT_RETRY: i32 = 512;
+const LIVE_ACTIVE: i32 = 513;
+const TO_NETWORK: i32 = 472;
+const NET_PATH: i32 = 473;
+const NET_SERVICE: i32 = 474;
+const NET_ADMIN: i32 = 475;
+const NET_GUIDE: i32 = 476;
+const NET_CHECK_SERVICE: i32 = 477;
+const NET_CHECK_ADMIN: i32 = 478;
+const NET_ALLOW: i32 = 479;
+const NET_REVOKE: i32 = 480;
+const NET_BACK: i32 = 481;
+const NET_RETRY: i32 = 482;
+const NET_ISSUE: i32 = 483;
+const CODEX_ONLY: i32 = 456;
+const DASHBOARD_ACCESS: i32 = 457;
+const WEB_OPEN: i32 = 458;
+const DASHBOARD_SYNC: i32 = 459;
+const APPLY_CODEX: i32 = 460;
+const TO_PERSONAL: i32 = 461;
+const PERSONAL_STATE: i32 = 462;
+const ISSUE_LINK: i32 = 463;
+const PRIMARY: i32 = 120;
+const NEXT_STEP: i32 = 121;
+const TO_SETUP: i32 = 122;
+const TO_APPS: i32 = 123;
+const ADD_PROFILE: i32 = 124;
+const TO_SAVED: i32 = 125;
+const ADD_SAVED: i32 = 126;
+const APP_STATE: i32 = 127;
+const RESUME_SETUP: i32 = 228;
+const PREP_TARGET: i32 = 229;
+const PREP_INFO: i32 = 230;
+const PREP_INSTALL: i32 = 231;
+const EDIT_TARGET: i32 = 232;
+const RECHECK: i32 = 233;
+const REFRESH_PODS: i32 = 234;
+const TO_ISSUE: i32 = 235;
+const TO_ACCESS: i32 = 236;
+const TO_MAINT: i32 = 237;
+const TO_NEW: i32 = 238;
+const CHANGE_SERVER: i32 = 239;
+const POD_NAME: i32 = 240;
+const INSTALL_IMAGE: i32 = 241;
+const SSH_CONNECT: i32 = 245;
+const REFRESH_NEW: i32 = 246;
+const UPDATE_ISSUER: i32 = 247;
+const POD_CAPTION: i32 = 424;
+const BACK_NEW: i32 = 242;
+const BACK_ACCESS: i32 = 243;
+const BACK_MAINT: i32 = 244;
+const ISSUE_PORT: i32 = 321;
+const BACK_ISSUE: i32 = 322;
+const REMOTE_FILE: i32 = 323;
+const DOWNLOAD: i32 = 324;
+const ISSUE_MORE: i32 = 325;
+
+enum Next {
+    Stay,
+    Home,
+    Checked(setup::Target, crate::bootstrap::Readiness),
+    IssuerUpdated(setup::Target, crate::bootstrap::Readiness),
+    Pods(Result<Vec<crate::ssh::Pod>>, String),
+    PodChanged(crate::ssh::Pod, Action),
+    Network(Result<crate::network::Report>),
+    PodDeleted(Result<crate::ssh::Deleted>),
+    Issued(setup::SavedFile),
+    Downloaded(PathBuf),
+}
+type Completion = Result<(String, Next)>;
+static RESULT: Mutex<Option<Completion>> = Mutex::new(None);
+
+fn enable(h: HWND, id: i32, enabled: bool) {
+    unsafe {
+        EnableWindow(item(h, id), enabled as i32);
+    }
+}
+fn feedback(h: HWND, message: &str, error: bool) {
+    FAILED.store(error, Ordering::Relaxed);
+    let title = if error {
+        t("확인 필요", "Needs attention")
+    } else if BUSY.load(Ordering::Relaxed) {
+        t("진행 중", "In progress")
+    } else {
+        t("안내", "Details")
+    };
+    set(h, NOTICE, title);
+    set(h, OUTPUT, message);
+    unsafe {
+        InvalidateRect(item(h, NOTICE), null(), 1);
+    }
+}
+
+fn primary_action(state: Status, applied: bool) -> (i32, &'static str, &'static str) {
+    use Status::*;
+    match state {
+        Rejected => (
+            ADD_PROFILE,
+            t("새 연결 가져오기", "Import new profile"),
+            t(
+                "장치 권한을 확인하세요. 권한이 취소됐다면 새 연결 파일을 요청하세요.",
+                "Check device access. If it was revoked, request a new file.",
+            ),
+        ),
+        RestoreFailed => (
+            RESTORE,
+            t("복원 다시 시도", "Retry restore"),
+            t(
+                "앱 설정이 변경되어 자동 복원에 실패했습니다. 변경된 설정을 확인하세요.",
+                "Automatic restore failed. Review local app changes first.",
+            ),
+        ),
+        LocalError => (
+            RECONNECT,
+            t("다시 연결", "Reconnect"),
+            t(
+                "로컬 포트 사용 여부와 저장된 연결을 확인하세요.",
+                "Check the local port and the saved connection.",
+            ),
+        ),
+        Stopped | Unconfigured => (
+            RECONNECT,
+            t("브리지 시작", "Start Bridge"),
+            t(
+                "브리지를 시작해 저장된 서버에 연결하세요.",
+                "Start Bridge to connect to the saved server.",
+            ),
+        ),
+        Offline | Warning | Restored | Retry => (
+            RECONNECT,
+            t("다시 연결", "Reconnect"),
+            t(
+                "서버가 응답하지 않습니다. 네트워크와 Pod 실행 상태를 확인하세요.",
+                "Check the network and whether the Pod is running.",
+            ),
+        ),
+        Checking => (
+            RECONNECT,
+            t("연결 확인 중", "Checking…"),
+            t(
+                "서버 응답과 장치 권한을 확인하고 있습니다.",
+                "Checking server availability and device access.",
+            ),
+        ),
+        _ if !applied => (
+            APPLY,
+            t("연결 설정 적용", "Apply settings"),
+            t(
+                "서버가 준비되었습니다. 앱에 연결 설정을 적용하세요.",
+                "The server is ready. Apply the connection to your apps.",
+            ),
+        ),
+        _ => (
+            RECONNECT,
+            t("다시 연결", "Reconnect"),
+            t(
+                "연결 설정이 적용되었습니다. 앱 관리에서 필요한 앱을 다시 여세요.",
+                "Settings applied. Open Apps to restart the clients you need.",
+            ),
+        ),
+    }
+}
+fn status_line(h: HWND) {
+    let state = status();
+    let applied = client::is_applied().unwrap_or(false);
+    let profile = client::load().ok();
+    let access = profile.as_ref().is_some_and(|p| {
+        p.admin_key.is_some()
+            && p.admin_port
+                .and_then(|port| admin::browser_url(&p.url, port))
+                .is_some()
+    });
+    enable(h, ADMIN_OPEN, access);
+    enable(h, ADMIN_COPY, access);
+    set(
+        h,
+        135,
+        if access {
+            t(
+                "관리 권한이 있습니다. 사용자 이름은 admin입니다.",
+                "Admin access enabled. Username: admin.",
+            )
+        } else {
+            t(
+                "활성 연결에 관리 권한이 없습니다.",
+                "The active profile has no admin access.",
+            )
+        },
+    );
+    let active = profile.is_some();
+    let ready = matches!(state, Status::Online | Status::Ready);
+    enable(h, WEB_OPEN, access);
+    enable(h, DASHBOARD_SYNC, active && ready);
+    set(
+        h,
+        DASHBOARD_ACCESS,
+        if access {
+            t(
+                "등록된 관리 권한으로 원본 대시보드를 엽니다.",
+                "Use this device's admin access.",
+            )
+        } else {
+            t(
+                "관리 포트와 관리 권한이 있는 연결이 필요합니다.",
+                "A profile with an admin port and admin access is required.",
+            )
+        },
+    );
+    enable(h, APPLY_CODEX, active && !applied);
+    set(
+        h,
+        PERSONAL_STATE,
+        if !active {
+            t(
+                "‘내 연결’에서 연결 파일을 가져오세요.",
+                "Import a profile in Connection.",
+            )
+        } else if !ready {
+            t(
+                "앱 관리에서 브리지와 서버 연결을 확인하세요.",
+                "Check Bridge and the server in Apps.",
+            )
+        } else if !applied {
+            t(
+                "설정은 이 PC의 Codex에만 적용됩니다.",
+                "Apply the gateway to Codex on this PC.",
+            )
+        } else {
+            t(
+                "연결 설정 적용됨 · 새 세션에서 확인하세요.",
+                "Connected. Check a new session.",
+            )
+        },
+    );
+    set(
+        h,
+        STATE,
+        if active {
+            describe(state)
+        } else {
+            t("연결 전", "Not connected")
+        },
+    );
+    enable(h, RESTORE, applied);
+    for id in [APPLY, RECONNECT, SYNC, COMPRESS] {
+        enable(h, id, active);
+    }
+    set(
+        h,
+        APP_STATE,
+        if applied {
+            t(
+                "앱에 적용됨 · 복원하면 기존 앱 설정으로 돌아갑니다.",
+                "Applied. Restore to return to the original settings.",
+            )
+        } else if active {
+            t(
+                "저장된 연결을 앱에 적용할 수 있습니다.",
+                "Apply your saved connection to your apps.",
+            )
+        } else {
+            t(
+                "내 연결에서 장치 파일을 먼저 가져오세요.",
+                "Import a device file in Connection first.",
+            )
+        },
+    );
+    if let Some(p) = profile {
+        set(
+            h,
+            SUMMARY,
+            &format!(
+                "{}    ·    {}\r\n127.0.0.1:{}    ·    {}",
+                p.name,
+                p.url,
+                p.port,
+                if p.mode == "forward" {
+                    t("앱 인증 전달", "App authentication")
+                } else {
+                    t("서버 인증", "Server authentication")
+                }
+            ),
+        );
+        let (_, label, guide) = primary_action(state, applied);
+        set(h, PRIMARY, label);
+        set(h, NEXT_STEP, guide);
+        enable(h, PRIMARY, state != Status::Checking);
+    } else if PAGE.load(Ordering::Relaxed) == DASH {
+        show_page(h, CONNECT);
+    }
+}
+
+fn refresh(h: HWND) {
+    status_line(h);
+    let active = client::load().ok();
+    let saved = !client::profiles().unwrap_or_default().is_empty();
+    for id in [REMOVE, ACTIVATE, PROFILES] {
+        enable(h, id, saved);
+    }
+    check(h, COMPRESS, active.as_ref().is_some_and(|p| p.compression));
+    check(h, STARTUP, starts_on_login());
+    unsafe {
+        let combo = item(h, PROFILES);
+        SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+        let mut index = 0;
+        for name in client::profiles().unwrap_or_default() {
+            let position = SendMessageW(combo, CB_ADDSTRING, 0, wide(&name).as_ptr() as isize);
+            if active.as_ref().is_some_and(|p| p.name == name) {
+                index = position as usize;
+            }
+        }
+        SendMessageW(combo, CB_SETCURSEL, index, 0);
+    }
+}
+
+fn show_page(h: HWND, requested: i32) {
+    let page = match requested {
+        LOCAL if client::load().is_ok() => DASH,
+        LOCAL => CONNECT,
+        other => other,
+    };
+    let previous = PAGE.load(Ordering::Relaxed);
+    if previous != page {
+        if matches!(previous, NETWORK_PAGE | OUTBOUND_PAGE)
+            && !matches!(page, NETWORK_PAGE | OUTBOUND_PAGE)
+        {
+            lan::clear();
+        }
+        if previous == DELETE_PAGE || page == DELETE_PAGE {
+            set(h, DELETE_NAME, "");
+            enable(h, DELETE_CONFIRM, false);
+        }
+        if previous == CONNECT {
+            set(h, PASSWORD, "");
+        }
+        if previous == ISSUE_PAGE {
+            set(h, ISSUE_PASS, "");
+            check(h, ISSUE_ADMIN, false);
+        }
+        if previous == ACCESS {
+            set(h, CALLBACK, "");
+        }
+    }
+    if page == CLIENTS && previous != CLIENTS {
+        pc::populate(h, vec![]);
+    }
+    layout::present(h, page);
+    let hint = match page {
+        CONNECT => t(
+            "처음 사용한다면 연결할 앱을 설치해 한 번 실행하세요. 서버를 직접 운영할 때만 서버 준비가 필요합니다.",
+            "Install and open your apps once. Only the server administrator needs to run Server setup.",
+        ),
+        REMOTE => t(
+            "서버의 호스트 키는 Windows OpenSSH에서 미리 확인하고 등록해 주세요. 연결 확인은 서버를 변경하지 않습니다.",
+            "Verify and register the host key first in Windows OpenSSH. This check is read-only.",
+        ),
+        PERSONAL => t(
+            "저장 후 각 PC의 모델 목록을 동기화하세요. 대시보드는 제어창을 닫으면 종료됩니다.",
+            "After saving, sync each PC's catalog. Closing Control Room ends dashboard access.",
+        ),
+        PREPARE => setup::prep_hint(),
+        NETWORK_PAGE => lan::hint(),
+        OUTBOUND_PAGE => t(
+            "이 Pod의 DNS와 HTTPS 전달만 관리합니다. 이 PC의 접속 권한은 별도입니다.",
+            "Only manages this Pod's outbound DNS and HTTPS. PC access is separate.",
+        ),
+        DELETE_PAGE => t(
+            "이 PC의 연결 프로필과 앱 설정은 유지됩니다. 다른 Pod와 공유 이미지는 변경하지 않습니다.",
+            "Local profiles, app settings, other Pods and shared images will be kept.",
+        ),
+        PODS if setup::count().is_some_and(|n| n >= setup::MAX_PODS) => t(
+            "이 SSH 계정에는 서버가 5개 있습니다. 계정당 최대 5개까지 설치할 수 있습니다.",
+            "This SSH account has reached the limit of five servers.",
+        ),
+        PODS => t(
+            "이 SSH 계정의 Caveman v2 서버만 표시됩니다. 다른 계정으로 만든 서버는 해당 계정으로 접속하세요.",
+            "Only this login's Caveman v2 Pods are listed. Sign in as the owner to see a different account's servers.",
+        ),
+        NEW_POD if setup::count() == Some(0) => t(
+            "서버 이름을 입력하고 LAN IP를 확인한 뒤 ‘Pod 설치 및 시작’을 누르세요. 관리 포트와 이미지는 비워 둬도 됩니다.",
+            "Enter a Pod name, check the LAN IP and choose Install and start Pod. Admin port and image are optional.",
+        ),
+        NEW_POD => t(
+            "Pod 이름은 소문자로 시작하고 소문자, 숫자, 하이픈으로 31자까지 입력하세요. 기본 이미지는 ZIP에 포함됩니다.",
+            "Start the name with a lowercase letter. Use up to 31 lowercase letters, digits or hyphens. The default image is bundled.",
+        ),
+        ISSUE_PAGE => setup::issue_hint(h),
+        ACCESS => t(
+            "장치 권한 취소는 이 서버를 사용하는 해당 장치의 접근을 차단합니다.",
+            "Revoking access prevents that device from using this server.",
+        ),
+        MAINTENANCE => t(
+            "이미지를 비워 두면 ZIP에 포함된 버전으로 업데이트합니다. 기존 상태를 백업하고 이 Pod를 재시작합니다.",
+            "Leave the image blank to update from this ZIP. This backs up and restarts the selected Pod.",
+        ),
+        SAVED => t(
+            "연결 파일을 가져온 뒤 목록에서 선택해 전환할 수 있습니다.",
+            "After importing a profile, select it here to switch servers.",
+        ),
+        CLIENTS => t(
+            "대상 PC의 로그인 권한만 필요합니다. 원격 PC에 서버 관리자 권한이나 이 PC의 인증 정보를 복사하지 않습니다.",
+            "Use your login on the destination. The new PC receives its own non-admin device access.",
+        ),
+        _ => t(
+            "제어창을 닫아도 실행 중인 브리지는 연결을 유지합니다.",
+            "Closing Control Room leaves a running Bridge connected.",
+        ),
+    };
+    feedback(h, hint, false);
+}
+
+fn choose(h: HWND) {
+    let mut path = [0u16; 32768];
+    let filter = wide(t(
+        "연결 파일\0*.caveconn\0모든 파일\0*.*\0",
+        "Connection files\0*.caveconn\0All files\0*.*\0",
+    ));
+    let mut open = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: h,
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrFilter: filter.as_ptr(),
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if unsafe { GetOpenFileNameW(&mut open) } != 0 {
+        unsafe {
+            SetDlgItemTextW(h, PATH, path.as_ptr());
+            SetFocus(item(h, PASSWORD));
+        }
+    }
+}
+
+fn task(h: HWND, heading: &str, work: impl FnOnce() -> Completion + Send + 'static) {
+    if BUSY.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    feedback(h, heading, false);
+    let addr = h as usize;
+    unsafe {
+        let mut child = GetWindow(h, GW_CHILD);
+        while !child.is_null() {
+            if GetDlgCtrlID(child) != OUTPUT && IsWindowEnabled(child) != 0 {
+                SetPropW(child, wide("Caveman.Enabled").as_ptr(), 1 as _);
+                EnableWindow(child, 0);
+            }
+            child = GetWindow(child, GW_HWNDNEXT);
+        }
+    }
+    std::thread::spawn(move || {
+        let result = work();
+        *RESULT.lock().unwrap() = Some(result);
+        unsafe {
+            PostMessageW(addr as HWND, FINISHED, 0, 0);
+        }
+    });
+}
+fn job(h: HWND, work: impl FnOnce() -> Result<String> + Send + 'static) {
+    task(h, t("처리 중입니다.", "Working…"), move || {
+        Ok((work()?, Next::Stay))
+    });
+}
+fn finished(h: HWND) {
+    let Some(result) = RESULT.lock().unwrap().take() else {
+        return;
+    };
+    BUSY.store(false, Ordering::Relaxed);
+    unsafe {
+        let mut child = GetWindow(h, GW_CHILD);
+        while !child.is_null() {
+            if !RemovePropW(child, wide("Caveman.Enabled").as_ptr()).is_null() {
+                EnableWindow(child, 1);
+            }
+            child = GetWindow(child, GW_HWNDNEXT);
+        }
+    }
+    refresh(h);
+    match result {
+        Ok((notice, step)) => {
+            match step {
+                Next::Stay => {}
+                Next::Home => show_page(h, LOCAL),
+                Next::Checked(target, state) => setup::inspected(h, target, state),
+                Next::IssuerUpdated(target, state) => setup::issuer_updated(h, target, state),
+                Next::Pods(result, prev) => setup::listed(h, result, &prev),
+                Next::PodChanged(pod, action) => {
+                    let inspect = lan::after_install(action, &pod);
+                    setup::pod_result(h, pod, action);
+                    if inspect && let Err(e) = lan::check_now(h, action == Action::Install) {
+                        feedback(h, &e.to_string(), true);
+                    }
+                }
+                Next::Network(report) => lan::finished_check(h, report),
+                Next::PodDeleted(result) => setup::deleted(h, result),
+                Next::Issued(file) => setup::issued(h, file),
+                Next::Downloaded(path) => setup::downloaded(h, path),
+            }
+            if !notice.is_empty() {
+                feedback(h, &notice, false);
+            }
+        }
+        Err(e) => feedback(h, &e.to_string(), true),
+    }
+}
+fn apply_active(codex_only: bool) -> Result<String> {
+    let p = client::load()?;
+    reconnect()?;
+    let models = client::sync(&p).context(t("프로필이 저장되어 있습니다. 서버 실행 상태와 장치 권한을 확인하고 앱 관리에서 연결 설정 적용을 다시 시도하세요.","The profile is saved. Check server and device access, then retry Apply settings in Apps."))?;
+    for _ in 0..65 {
+        if matches!(status(), Status::Ready | Status::Online) {
+            if codex_only {
+                client::apply_codex(&p)?;
+            } else {
+                client::apply(&p)?;
+            }
+            reconnect()?;
+            return Ok(format!(
+                "{}  ·  {models} {}. {}",
+                p.name,
+                t("개 모델", "models"),
+                t(
+                    "앱 관리에서 다시 열 앱을 선택하세요.",
+                    "Select apps to restart when ready."
+                )
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    anyhow::bail!(
+        "{}",
+        t(
+            "브리지 연결 확인 실패. 포트와 장치 권한을 확인하세요.",
+            "Bridge unavailable. Check the local port and device access, then try Apply connection."
+        )
+    )
+}
+
+fn switch(codex_only: bool, operation: impl FnOnce() -> Result<client::Profile>) -> Result<String> {
+    let previous = if client::is_applied()? {
+        Some(client::load()?)
+    } else {
+        None
+    };
+    client::restore()?;
+    // Each profile has its own catalog. A failed switch can reuse the old one even offline.
+    let outcome = operation().and_then(|_| apply_active(codex_only));
+    if outcome.is_err()
+        && let Some(p) = previous
+    {
+        client::restore()?;
+        client::activate(&p.name)?;
+        client::apply(&p)?;
+        reconnect()?;
+    }
+    outcome
+}
+
+fn wsl_program() -> Result<Command> {
+    let mut directory = [0u16; 1024];
+    let len =
+        unsafe { GetSystemDirectoryW(directory.as_mut_ptr(), directory.len() as u32) } as usize;
+    ensure!(
+        len > 0 && len < directory.len(),
+        "Windows system directory unavailable"
+    );
+    let path = PathBuf::from(OsString::from_wide(&directory[..len])).join("wsl.exe");
+    let mut cmd = Command::new(path);
+    cmd.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null());
+    Ok(cmd)
+}
+
+fn scan() -> Result<String> {
+    let output = wsl_program()?.args(["--list", "--quiet"]).output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        t("WSL을 확인하세요.", "Check your WSL installation.")
+    );
+    let list = if output.stdout.contains(&0) {
+        String::from_utf16_lossy(
+            &output
+                .stdout
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|x| u16::from_le_bytes([x[0], x[1]]))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let names: Vec<_> = list
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('-') && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+        .collect();
+    ensure!(
+        !names.is_empty(),
+        "{}",
+        t("WSL 배포판이 없습니다.", "No WSL distributions found.")
+    );
+    let n = names.len();
+    *DISTROS.lock().unwrap_or_else(|e| e.into_inner()) = names;
+    Ok(format!(
+        "{n} {}",
+        t(
+            "개 배포판을 찾았습니다. 목록에서 선택하세요.",
+            "distributions found. Select one from the list."
+        )
+    ))
+}
+
+fn administer(h: HWND, action: Action) -> Result<()> {
+    use Action::*;
+    let target = setup::selected(h)?;
+    let name = if action == Install {
+        ensure!(
+            setup::count().is_some_and(|n| n < setup::MAX_PODS),
+            "{}",
+            t(
+                "서버 목록을 확인하세요. 계정당 최대 5개까지 설치할 수 있습니다.",
+                "Check the Pod list. Each account can have up to five Pods."
+            )
+        );
+        let name = text(h, POD_NAME).trim().to_owned();
+        ensure!(
+            admin::pod(&name),
+            "{}",
+            t(
+                "Pod 이름은 소문자로 시작해 소문자·숫자·하이픈으로 31자 이내로 입력하세요. 마지막에 하이픈은 쓸 수 없습니다.",
+                "Use 1–31 lowercase letters, digits or hyphens. Start with a letter and do not end with a hyphen."
+            )
+        );
+        ensure!(
+            !setup::exists(&name),
+            "{}",
+            t(
+                "이미 등록된 이름입니다. 목록에서 서버를 선택하거나 새 이름을 입력하세요.",
+                "A Pod with that name already exists. Select it from the list or choose a new name."
+            )
+        );
+        ensure!(
+            text(h, BIND)
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| ip.is_private()),
+            "{}",
+            t(
+                "이 서버에 할당된 사설 LAN IPv4 주소를 입력하세요.",
+                "Enter a private LAN IPv4 address assigned to this server."
+            )
+        );
+        name
+    } else {
+        setup::name(h)
+    };
+    let bundled = (action == Install && text(h, INSTALL_IMAGE).trim().is_empty())
+        || (action == Update && text(h, IMAGE).trim().is_empty());
+    let value = match action {
+        Install | Update if bundled => crate::image::TAG.into(),
+        Install => text(h, INSTALL_IMAGE),
+        HostUpdate => text(h, VERSION),
+        Revoke => text(h, DEVICE),
+        _ => text(h, IMAGE),
+    };
+    let mut command = admin::command(action, &name, &text(h, BIND), &value, checked(h, FORWARD))
+        .context(t(
+            "Pod 이름, 사설 IP, 이미지:태그, 장치 ID 또는 CLI 버전(x.y.z)을 확인하세요.",
+            "Check Pod name, private IP, image:tag, device ID or CLI version (x.y.z).",
+        ))?;
+    if action == Install {
+        let port = text(h, ADMIN_PORT);
+        if !port.is_empty() {
+            let port = admin::admin_port(&port).context(t(
+                "관리 포트를 1024~65535로 지정하거나 비워 두세요.",
+                "Leave Admin port empty or enter 1024–65535.",
+            ))?;
+            command.push_str(&format!(" --admin-port {port}"));
+        }
+    }
+    let mut secret = Zeroizing::new(String::new());
+    if action == Callback {
+        secret = Zeroizing::new(text(h, CALLBACK));
+        set(h, CALLBACK, "");
+        ensure!(
+            secret.starts_with("http://localhost:1455/auth/callback?")
+                && !secret.contains(['\r', '\n']),
+            "{}",
+            t(
+                "localhost:1455의 전체 콜백 URL을 입력하세요.",
+                "Enter the full localhost:1455 callback URL."
+            )
+        );
+    }
+    if action == Install && !confirm(h, &setup::install_confirmation(h, &target, &name)) {
+        return Ok(());
+    }
+    let setup::Target { host, owner } = target;
+    if !matches!(action, Install | List | Status | HostStatus | Devices) {
+        let explanation = match action {
+            HostUpdate => t(
+                "Linux 호스트의 기존 Codex CLI를 변경합니다. Windows 앱과 Pod에는 영향이 없습니다.",
+                "Changes the existing Codex CLI on the Linux host. Windows apps and the Pod are unaffected.",
+            ),
+            Update | Rollback | Stop | Restart => t(
+                "이 Pod를 사용하는 다른 PC의 작업이 중단될 수 있습니다.",
+                "This can interrupt work on every PC using this Pod.",
+            ),
+            Revoke => t(
+                "해당 장치의 서버 접근 권한이 취소됩니다.",
+                "This revokes the device’s server access.",
+            ),
+            Login | Callback => t(
+                "이 서버의 계정 로그인을 진행합니다.",
+                "Continue account login on this server.",
+            ),
+            _ => t(
+                "선택한 서버의 Pod를 변경합니다.",
+                "This will change the Pod on the selected server.",
+            ),
+        };
+        if !confirm(h, &format!("{host}   {owner}\n{command}\n\n{explanation}")) {
+            return Ok(());
+        }
+    }
+    let progress = if bundled {
+        t(
+            "서버 이미지 검증 및 전송 후 Pod를 시작합니다. 몇 분이 걸릴 수 있습니다.",
+            "Verifying the image, uploading if needed and starting the Pod. This may take several minutes.",
+        )
+    } else {
+        t(
+            "서버 작업을 처리하고 있습니다.",
+            "Running server operation.",
+        )
+    };
+    task(h, progress, move || {
+        if bundled {
+            crate::image::load_image(&host, &owner)?;
+        }
+        if matches!(
+            action,
+            Install | Status | Start | Stop | Restart | Update | Rollback
+        ) {
+            let state = crate::ssh::pod_operation(&host, &owner, &command, action, &name)?;
+            return Ok((String::new(), Next::PodChanged(state, action)));
+        }
+        let message = crate::ssh::run(&host, &owner, &command, action, secret)?;
+        Ok((message, Next::Stay))
+    });
+    Ok(())
+}
+
+fn action(h: HWND, id: i32) -> Result<()> {
+    if BUSY.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    match id {
+        LOCAL | SAVED | APPS | CLIENTS | PERSONAL => show_page(h, id),
+        TO_PERSONAL => show_page(h, PERSONAL),
+        WEB_OPEN => open_admin(h, false)?,
+        WINDOWS_CLI | WINDOWS_UPDATE => win_cli::action(h, id == WINDOWS_UPDATE)?,
+        DASHBOARD_SYNC => action(h, SYNC)?,
+        APPLY_CODEX => task(
+            h,
+            t("Codex에 연결 중입니다.", "Connecting Codex."),
+            || Ok((apply_active(true)?, Next::Stay)),
+        ),
+        ADD_PROFILE | ADD_SAVED => show_page(h, CONNECT),
+        TO_APPS => show_page(h, APPS),
+        TO_SAVED => show_page(h, SAVED),
+        PRIMARY => action(h, primary_action(status(), client::is_applied()?).0)?,
+        TO_SETUP => show_page(h, REMOTE),
+        TO_NETWORK | NET_BACK | NET_CHECK_SERVICE | NET_CHECK_ADMIN | NET_RETRY | NET_ISSUE
+        | NET_ALLOW | NET_REVOKE | NET_EGRESS | NET_LIVE | OUT_ALLOW | OUT_REVOKE | OUT_BACK
+        | OUT_RETRY => lan::handle(h, id)?,
+        LIVE_ACTIVE => live::active(h)?,
+        UPDATE_ISSUER | ISSUE | ISSUE_PAGE | PODS | REMOTE | SSH_CONNECT | RESUME_SETUP
+        | PREP_INSTALL | RECHECK | EDIT_TARGET | REFRESH_PODS | REFRESH_NEW | TO_ISSUE
+        | TO_ACCESS | TO_MAINT | TO_NEW | CHANGE_SERVER | BACK_NEW | BACK_ISSUE | BACK_MAINT
+        | BACK_ACCESS | DOWNLOAD | ISSUE_MORE | TO_DELETE | DELETE_CANCEL | DELETE_CONFIRM => {
+            setup::handle(h, id)?
+        }
+        SCAN..=PC_DIRECT => pc::action(h, id)?,
+        RELEASES => open_browser(
+            h,
+            "https://github.com/CodeKi0303/caveman-opencodex-stack/releases",
+        )?,
+        LANG => {
+            toggle_language()?;
+            let mut form = Form {
+                h,
+                normal: unsafe { SendMessageW(item(h, LANG), WM_GETFONT, 0, 0) } as _,
+                heading: unsafe { SendMessageW(item(h, STATE), WM_GETFONT, 0, 0) } as _,
+                title: unsafe { SendMessageW(item(h, TITLE), WM_GETFONT, 0, 0) } as _,
+                page: 0,
+            };
+            // Build updates captions in place so typed fields and selections survive.
+            form.build();
+            setup::refresh_labels(h);
+            show_page(h, PAGE.load(Ordering::Relaxed));
+            status_line(h);
+            let _ = send(RELOAD);
+        }
+        PICK => choose(h),
+        ADMIN_OPEN | ADMIN_COPY => open_admin(h, id == ADMIN_COPY)?,
+        IMPORT | ACTIVATE => {
+            let name = text(h, PROFILES);
+            if id == ACTIVATE {
+                ensure!(
+                    !name.is_empty(),
+                    "{}",
+                    t("서버를 선택하세요.", "Select a profile.")
+                );
+            }
+            let path = PathBuf::from(text(h, PATH));
+            if id == IMPORT {
+                ensure!(
+                    !path.as_os_str().is_empty(),
+                    "{}",
+                    t("파일을 선택하세요.", "Choose a file.")
+                );
+            }
+            if client::is_applied()?
+                && !confirm(
+                    h,
+                    t(
+                        "현재 앱 설정을 먼저 복원한 뒤 모든 앱의 서버를 전환할까요?",
+                        "Restore current settings and switch all apps to the selected server?",
+                    ),
+                )
+            {
+                return Ok(());
+            }
+            let password = Zeroizing::new(text(h, PASSWORD));
+            if id == IMPORT {
+                ensure!(
+                    path.is_file(),
+                    "{}",
+                    t(
+                        "이 PC의 연결 파일을 선택하세요.",
+                        "Select a local connection file."
+                    )
+                );
+            }
+            set(h, PASSWORD, "");
+            let owner = h as usize;
+            let codex_only = checked(h, CODEX_ONLY);
+            task(
+                h,
+                t(
+                    "장치 확인, 모델 동기화 및 앱 설정 적용 중입니다.",
+                    "Checking device, syncing models and applying settings.",
+                ),
+                move || {
+                    let mut imported = false;
+                    let result = switch(codex_only, || {
+                        if id == IMPORT {
+                            client::import(&path, &password, |url| {
+                                let warning = t(
+                                    "이 서버는 Codex 계정 인증 정보를 전달받습니다. 신뢰하는 서버에만 허용하세요. 계속할까요?",
+                                    "This server will receive Codex account credentials. Continue only if you trust this server.",
+                                );
+                                confirm(owner as HWND, &format!("{url}\n\n{warning}"))
+                            }).inspect(|_| imported=true)
+                        } else {
+                            client::activate(&name)
+                        }
+                    });
+                    match result {
+                        Ok(message) => Ok((message, Next::Home)),
+                        Err(e) => {
+                            let reason = e.to_string();
+                            if imported {
+                                anyhow::bail!(
+                                    "{}",
+                                    t(
+                                        "프로필은 저장됐습니다. 서버 상태를 확인한 뒤 저장된 연결에서 해당 프로필을 다시 선택하세요.",
+                                        "The profile was saved. Check the server and select the profile again under Profiles."
+                                    )
+                                );
+                            }
+                            match reason.as_str() {
+                                "Incorrect password or damaged file"
+                                | "Invalid connection file" => anyhow::bail!(
+                                    "{}",
+                                    t(
+                                        "파일 암호 또는 연결 파일을 확인하세요.",
+                                        "Check the password and connection file."
+                                    )
+                                ),
+                                "Profile already exists" => anyhow::bail!(
+                                    "{}",
+                                    t(
+                                        "이미 저장된 연결입니다. 저장된 연결에서 선택하세요.",
+                                        "Already imported. Choose it under Profiles."
+                                    )
+                                ),
+                                _ => Err(e),
+                            }
+                        }
+                    }
+                },
+            );
+        }
+        REMOVE => {
+            let name = text(h, PROFILES);
+            ensure!(
+                !name.is_empty(),
+                "{}",
+                t("서버를 선택하세요.", "Select a profile.")
+            );
+            if confirm(
+                h,
+                &format!(
+                    "{name}\n\n{}",
+                    t(
+                        "이 PC에서만 장치 자격 증명을 삭제할까요? 서버 권한은 서버 관리에서 취소하세요.",
+                        "Remove credentials on this PC? Revoke server access separately in Server admin."
+                    )
+                ),
+            ) {
+                job(h, move || {
+                    if client::load().is_ok_and(|p| p.name == name) {
+                        client::restore()?;
+                    }
+                    client::forget(&name)?;
+                    let _ = send(RELOAD);
+                    Ok(t("이 PC에서 삭제했습니다.", "Removed from this PC.").into())
+                });
+            }
+        }
+        COMPRESS => {
+            client::set_compression(checked(h, COMPRESS))?;
+            reconnect()?;
+        }
+        STARTUP => startup(checked(h, STARTUP))?,
+        RECONNECT => {
+            reconnect()?;
+            set(
+                h,
+                OUTPUT,
+                t("브리지 상태를 확인하고 있습니다.", "Checking Bridge…"),
+            );
+        }
+        APPLY => task(
+            h,
+            t("연결을 적용하고 있습니다.", "Applying settings."),
+            || Ok((apply_active(false)?, Next::Home)),
+        ),
+        SYNC => job(h, || {
+            let count = client::sync(&client::load()?)?;
+            Ok(format!(
+                "{count} {}",
+                t("개 모델을 동기화했습니다.", "models synchronized.")
+            ))
+        }),
+        RESTORE => {
+            if confirm(
+                h,
+                t(
+                    "이 PC의 기존 앱 설정을 복원할까요?",
+                    "Restore original app settings on this PC?",
+                ),
+            ) {
+                job(h, || {
+                    client::restore()?;
+                    let _ = send(RELOAD);
+                    Ok(t(
+                        "복원했습니다. 필요한 앱만 다시 시작하세요.",
+                        "Settings restored. Restart the apps you need.",
+                    )
+                    .into())
+                });
+            }
+        }
+        RESTART => {
+            let codex = checked(h, CODEX);
+            let claude = checked(h, CLAUDE);
+            ensure!(
+                codex || claude,
+                "{}",
+                t("앱을 선택하세요.", "Select an app.")
+            );
+            if confirm(
+                h,
+                t(
+                    "열린 작업을 먼저 저장하세요. Codex 데스크톱이 Windows에서 ChatGPT로 표시될 수 있습니다. 선택한 앱을 정상 종료한 뒤 다시 열까요?",
+                    "Save your work first. Codex Desktop may appear as ChatGPT in Windows. Close and reopen the selected apps?",
+                ),
+            ) {
+                job(h, move || restart::selected(codex, claude));
+            }
+        }
+        _ => {
+            if let Some(action) = ACTIONS.get(id.wrapping_sub(FIRST_ADMIN) as usize) {
+                administer(h, *action)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match message {
+        WM_ERASEBKGND => return 1,
+        WM_PAINT => layout::background(h),
+        WM_DRAWITEM if l != 0 => {
+            unsafe {
+                layout::draw(h, &*(l as *const _));
+            }
+            return 1;
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => return layout::color(w as HDC, l as HWND),
+        WM_COMMAND
+            if (w & 0xffff) as i32 == PC_TARGET
+                && matches!((w >> 16) as u32, CBN_EDITCHANGE | CBN_SELCHANGE)
+                && !BUSY.load(Ordering::Relaxed) =>
+        {
+            feedback(
+                h,
+                t(
+                    "선택한 대상의 상태를 확인한 후 작업하세요.",
+                    "Check the selected PC before making changes.",
+                ),
+                false,
+            );
+        }
+        WM_COMMAND
+            if (w & 0xffff) as i32 == DEST
+                && matches!((w >> 16) as u32, CBN_EDITCHANGE | CBN_SELCHANGE)
+                && !BUSY.load(Ordering::Relaxed) =>
+        {
+            setup::address_changed(h)
+        }
+        WM_COMMAND
+            if (w >> 16) as u32 == EN_CHANGE
+                && (w & 0xffff) as i32 == DELETE_NAME
+                && !BUSY.load(Ordering::Relaxed) =>
+        {
+            enable(h, DELETE_CONFIRM, setup::deletion_confirmed(h))
+        }
+        WM_COMMAND
+            if (w >> 16) as u32 == EN_CHANGE
+                && !BUSY.load(Ordering::Relaxed)
+                && (w & 0xffff) as i32 == ISSUE_DEVICE =>
+        {
+            setup::suggest_path(h)
+        }
+        WM_COMMAND if (w >> 16) as u32 == LBN_SELCHANGE && (w & 0xffff) as i32 == POD => {
+            setup::update_selection(h);
+            if let Some(pod) = setup::current(h) {
+                feedback(h, &pod.label(), false);
+            }
+        }
+        WM_COMMAND if (w >> 16) == 0 => {
+            let id = (w & 0xffff) as i32;
+            if id == IDCANCEL {
+                unsafe {
+                    PostMessageW(h, WM_CLOSE, 0, 0);
+                }
+            } else if let Err(e) = action(h, id) {
+                feedback(h, &e.to_string(), true);
+                refresh(h);
+            }
+        }
+        FINISHED => {
+            let mut scanned = DISTROS.lock().unwrap_or_else(|e| e.into_inner());
+            if !scanned.is_empty() {
+                pc::populate(h, scanned.drain(..).collect());
+            }
+            drop(scanned);
+            finished(h);
+        }
+        WM_TIMER if w == crate::clipboard::TIMER => crate::clipboard::clear(h),
+        WM_TIMER if !BUSY.load(Ordering::Relaxed) => status_line(h),
+        WM_CLOSE if BUSY.load(Ordering::Relaxed) => info(
+            h,
+            t(
+                "작업을 마친 뒤 닫으세요.",
+                "Wait for the current action to finish.",
+            ),
+        ),
+        WM_DESTROY => unsafe {
+            crate::clipboard::clear(h);
+            KillTimer(h, 1);
+            PostQuitMessage(0);
+        },
+        _ => return unsafe { DefWindowProcW(h, message, w, l) },
+    }
+    0
+}
+
+fn font(size: i32, weight: i32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -scale(size),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            0,
+            0,
+            CLEARTYPE_QUALITY as u32,
+            0,
+            wide(t("Malgun Gothic", "Segoe UI")).as_ptr(),
+        )
+    }
+}
+pub fn run() {
+    if let Some(code) = crate::askpass::dispatch() {
+        std::process::exit(code);
+    }
+    language();
+    let mut work = RECT::default();
+    let system = unsafe { GetDpiForSystem() } as i32;
+    let fit =
+        unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0) };
+    let density = if fit != 0 {
+        system
+            .min((work.right - work.left - 20) * 96 / layout::WIDTH)
+            .min((work.bottom - work.top - 52 * system / 96) * 96 / layout::HEIGHT)
+            .max(60)
+    } else {
+        system
+    };
+    DPI.store(density, Ordering::Relaxed);
+    let h = match window(
+        CONTROL,
+        "Caveman Control Room",
+        Some(proc),
+        Some((scale(layout::WIDTH), scale(layout::HEIGHT))),
+    ) {
+        Ok(h) if h.is_null() => return,
+        Ok(h) => h,
+        Err(e) => return info(null_mut(), &e.to_string()),
+    };
+    let mut form = Form {
+        h,
+        normal: font(16, 400),
+        heading: font(16, 650),
+        title: font(26, 700),
+        page: 0,
+    };
+    form.build();
+    check(h, CODEX_ONLY, true);
+    setup::load_aliases(h);
+    set(h, ISSUE_PORT, "18788");
+    enable(h, RESUME_SETUP, false);
+    refresh(h);
+    // Open the first SSH step without connecting, switching or clearing profiles.
+    let setup_server = std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--server-setup");
+    show_page(h, if setup_server { REMOTE } else { LOCAL });
+    unsafe {
+        SetTimer(h, 1, 2500, None);
+        ShowWindow(h, SW_SHOW);
+    }
+    if std::env::args_os().skip(1).any(|a| a == "--dashboard") {
+        show_page(h, PERSONAL);
+        if let Err(e) = open_admin(h, false) {
+            feedback(h, &e.to_string(), true)
+        }
+    }
+    dispatch(h);
+    unsafe {
+        DeleteObject(form.normal);
+        DeleteObject(form.heading);
+        DeleteObject(form.title);
+    }
+}
+
+fn open_admin(h: HWND, copy: bool) -> Result<()> {
+    let mut profile = client::load()?;
+    let unavailable = t(
+        "이 연결에 관리 권한이 없습니다. 관리 포트와 장치 권한을 확인하세요.",
+        "Admin access unavailable. Check the admin port and this device's permissions.",
+    );
+    let secret = Zeroizing::new(profile.admin_key.take().context(unavailable)?);
+    ensure!(
+        (32..=128).contains(&secret.len()) && secret.bytes().all(|c| c.is_ascii_graphic()),
+        "{unavailable}"
+    );
+    let url = admin::browser_url(&profile.url, profile.admin_port.context(unavailable)?)
+        .context(unavailable)?;
+    if copy {
+        if !confirm(
+            h,
+            &format!(
+                "{}\n{url}\n\n{}",
+                profile.name,
+                t(
+                    "이 장치의 관리 암호를 클립보드에 복사할까요? 다른 앱에서도 읽을 수 있습니다. 브라우저에서 서버 인증서를 확인한 후 사용자 admin으로 로그인하세요.",
+                    "Copy this device's admin password? Other apps may read the clipboard. Verify the browser certificate before signing in as admin."
+                )
+            ),
+        ) {
+            return Ok(());
+        }
+        crate::clipboard::copy(h, &secret)?;
+        set(
+            h,
+            OUTPUT,
+            t(
+                "암호를 복사했습니다. 사용자 이름은 admin입니다. 30초 뒤에 클립보드에서 삭제를 시도합니다.",
+                "Password copied for user admin. Control Room will try to clear it after 30 seconds.",
+            ),
+        );
+    } else {
+        crate::dashboard::open(&url, &profile.ca_pem, &secret)?;
+        feedback(
+            h,
+            t(
+                "OpenCodex 대시보드를 열었습니다. 관리 권한은 이 창에만 사용됩니다.",
+                "Opening the OpenCodex dashboard with this device's admin access.",
+            ),
+            false,
+        );
+    }
+    Ok(())
+}
+
+fn open_browser(h: HWND, url: &str) -> Result<()> {
+    let result = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            h,
+            wide("open").as_ptr(),
+            wide(url).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    ensure!(
+        result as usize > 32,
+        "{}",
+        t(
+            "기본 브라우저를 확인하세요.",
+            "Unable to open the default browser."
+        )
+    );
+    Ok(())
+}

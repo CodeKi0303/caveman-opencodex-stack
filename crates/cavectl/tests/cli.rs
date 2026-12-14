@@ -1,0 +1,605 @@
+#![cfg(target_os = "linux")]
+use serde_json::Value;
+use std::{
+    fs::{self, Permissions},
+    net::TcpListener,
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt, symlink},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+fn script(path: &Path, body: &str) {
+    fs::write(path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+    fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+}
+
+// Only mock processes are available for service management. Every test uses a
+// fresh HOME. Drop root in containerized CI to exercise the real user boundary.
+struct Sandbox {
+    _dir: tempfile::TempDir,
+    home: PathBuf,
+    bin: PathBuf,
+}
+impl Sandbox {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("bin");
+        let home = temp.path().join("home");
+        fs::create_dir(&bin).unwrap();
+        fs::create_dir(&home).unwrap();
+        fs::set_permissions(temp.path(), Permissions::from_mode(0o755)).unwrap();
+        if rustix::process::geteuid().is_root() {
+            std::os::unix::fs::chown(&home, Some(65534), Some(65534)).unwrap();
+        }
+        fs::copy(env!("CARGO_BIN_EXE_cavectl"), bin.join("cavectl")).unwrap();
+        for binary in ["openssl", "touch", "rm", "mkdir", "ln", "chmod", "cat"] {
+            symlink(format!("/usr/bin/{binary}"), bin.join(binary)).unwrap();
+        }
+        script(
+            &bin.join("systemctl"),
+            r#"
+echo "$*" >> "$HOME/events"
+case "$2" in
+  show) echo not-found; exit 4 ;;
+  start) if test -f "$HOME/reject"; then rm "$HOME/reject"; exit 1; fi; touch "$HOME/active" ;;
+  stop) rm -f "$HOME/active" ;;
+  is-active) test -f "$HOME/active" ;;
+  daemon-reload|show-environment) ;;
+  *) exit 99 ;;
+esac"#,
+        );
+        script(
+            &bin.join("podman"),
+            r#"
+echo "$*" >> "$HOME/events"
+case "$1 $2" in
+  'exec -i') cat > "$HOME/callback" ;;
+  'container exists') test -f "$HOME/active" ;;
+  'container inspect') echo alpha ;;
+  'image inspect') printf '%064d\n' 1 ;;
+  'image save') touch "$4" ;;
+  'image load') test -f "$4" ;;
+  'pull --quiet') printf '%064d\n' 2 ;;
+  'run --rm'|'exec caveman-alpha') echo 'codex-cli 1.0.0' ;;
+  *) exit 99 ;;
+esac"#,
+        );
+        script(
+            &bin.join("curl"),
+            r#"
+test ! -e "$HOME/unhealthy" || exit 22
+flag=false
+test ! -f "$HOME/.local/share/caveman/instances/alpha/state/maintenance" || flag=true
+active=0
+if test "$flag" = true && test -f "$HOME/busy"; then
+  test ! -f "$HOME/polled" || exit 22
+  touch "$HOME/polled"
+  active=2
+fi
+printf '{"ok":true,"service":"caveman-lan-gateway","maintenance":%s,"active_requests":%s}\n' "$flag" "$active""#,
+        );
+        Self {
+            _dir: temp,
+            home,
+            bin,
+        }
+    }
+
+    fn cmd(&self) -> Command {
+        let mut cmd = Command::new(self.bin.join("cavectl"));
+        cmd.env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", &self.bin)
+            .arg("--json");
+        if rustix::process::geteuid().is_root() {
+            cmd.uid(65534).gid(65534);
+        }
+        cmd
+    }
+
+    fn output(&self, args: &[&str], ok: bool) -> Output {
+        let out = self.cmd().args(args).output().unwrap();
+        assert_eq!(
+            out.status.success(),
+            ok,
+            "{args:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    }
+
+    fn ok(&self, args: &[&str]) -> Value {
+        let out = self.output(args, true);
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.home.join(".local/share/caveman/instances/alpha")
+    }
+
+    fn install(&self) -> Value {
+        self.ok(&[
+            "install",
+            "alpha",
+            "--bind",
+            "127.0.0.1",
+            "--image",
+            "localhost/caveman:test",
+        ])
+    }
+}
+
+#[test]
+fn root_instance_commands_refuse_redirected_home_before_access() {
+    if !rustix::process::geteuid().is_root() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    for args in [
+        &["list"][..],
+        &["install", "alpha", "--bind", "127.0.0.1", "--dry-run"],
+        &["start", "alpha"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cavectl"))
+            .env_clear()
+            .env("HOME", temp.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("HOME=/root"));
+    }
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn dry_run_and_port_policy() {
+    let s = Sandbox::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy = listener.local_addr().unwrap().port().to_string();
+    let valid = s.ok(&["install", "alpha", "--bind", "127.0.0.1", "--dry-run"]);
+    assert_eq!(valid["dry_run"], true);
+    assert!(valid["port"].as_u64().unwrap() >= 18787);
+    for args in [
+        vec!["install", "alpha", "--bind", "0.0.0.0", "--dry-run"],
+        vec!["install", "alpha", "--bind", "8.8.8.8", "--dry-run"],
+        vec!["install", "../alpha", "--bind", "127.0.0.1", "--dry-run"],
+        vec![
+            "install",
+            "alpha",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &busy,
+            "--dry-run",
+        ],
+        vec![
+            "install",
+            "alpha",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "18800",
+            "--admin-port",
+            "18800",
+            "--dry-run",
+        ],
+        vec![
+            "install",
+            "alpha",
+            "--bind",
+            "127.0.0.1",
+            "--image",
+            "localhost/myimage:tag\nExec=evil",
+            "--dry-run",
+        ],
+    ] {
+        s.output(&args, false);
+    }
+    assert_eq!(fs::read_dir(&s.home).unwrap().count(), 0);
+}
+
+#[test]
+fn isolated_install_no_clobber_and_rollback() {
+    let s = Sandbox::new();
+    let new = s.install();
+    let dir = s.dir();
+    assert_eq!(new["active"], true);
+    assert_eq!(new["fingerprint_sha256"].as_str().unwrap().len(), 64);
+    let secrets = dir.join("secrets");
+    let key = fs::read(secrets.join("gateway-key")).unwrap();
+    assert_eq!(key.len(), 64);
+    assert_ne!(key, fs::read(secrets.join("admin-key")).unwrap());
+    for file in ["server.key", "gateway-key", "admin-key", "devices.json"] {
+        assert_eq!(fs::metadata(secrets.join(file)).unwrap().mode() & 0o077, 0);
+    }
+    let unit = fs::read_to_string(
+        s.home
+            .join(".config/containers/systemd/caveman-alpha.container"),
+    )
+    .unwrap();
+    assert!(unit.contains("Network=slirp4netns"));
+    assert!(unit.contains("WantedBy=default.target"));
+    let events = fs::read_to_string(s.home.join("events")).unwrap();
+    assert!(events.contains("--user start caveman-alpha.service"));
+    assert!(!events.contains("--system"));
+    assert!(unit.contains("HealthCmd=/app/caveman-supervisor health"));
+    assert!(unit.contains("HealthOnFailure=kill"));
+    assert!(unit.contains("Restart=on-failure"));
+    assert_eq!(unit.matches("PublishPort=").count(), 1);
+    assert!(!unit.contains("1455"));
+    assert!(!unit.contains(std::str::from_utf8(&key).unwrap()));
+    s.output(&["install", "alpha", "--bind", "127.0.0.1"], false);
+    s.ok(&["stop", "alpha"]);
+    let beta = s.ok(&["install", "beta", "--bind", "127.0.0.1", "--dry-run"]);
+    assert_ne!(beta["port"], new["port"]);
+    s.ok(&["start", "alpha"]);
+    assert_eq!(s.ok(&["list"])[0]["name"], "alpha");
+    let state = dir.join("state");
+    fs::write(state.join("sentinel"), "before").unwrap();
+    let fresh = s.ok(&["update", "alpha", "--image", "ghcr.io/example/caveman:v2"]);
+    assert_ne!(new["image_id"], fresh["image_id"]);
+    assert!(!state.join("maintenance").exists());
+    fs::write(state.join("sentinel"), "after").unwrap();
+    let restored = s.ok(&["rollback", "alpha"]);
+    assert_eq!(restored["image_id"], new["image_id"]);
+    assert_eq!(
+        fs::read_to_string(state.join("sentinel")).unwrap(),
+        "before"
+    );
+    assert_eq!(fs::read(secrets.join("gateway-key")).unwrap(), key);
+    assert_eq!(fs::read_dir(dir.join("backups")).unwrap().count(), 2);
+    fs::write(s.home.join("reject"), "simulate startup failure").unwrap();
+    s.output(
+        &["update", "alpha", "--image", "ghcr.io/example/caveman:v3"],
+        false,
+    );
+    assert_eq!(s.ok(&["status", "alpha"])["image_id"], new["image_id"]);
+    assert_eq!(
+        fs::read_to_string(state.join("sentinel")).unwrap(),
+        "before"
+    );
+    assert!(s.home.join("active").exists());
+}
+
+#[test]
+fn isolated_host_codex_nvm_update() {
+    let s = Sandbox::new();
+    let mut setup = s.cmd();
+    let fixture = s.bin.join("fixture");
+    script(
+        &fixture,
+        r#"
+prefix="$HOME/.nvm/versions/node/v24.0.0"
+pkg="$prefix/lib/node_modules/@openai/codex"
+mkdir -p "$prefix/bin" "$pkg/bin"
+echo '{"name":"@openai/codex"}' > "$pkg/package.json"
+printf '#!/bin/sh\necho codex-cli 1.0.0\n' > "$pkg/bin/codex.js"
+chmod 755 "$pkg/bin/codex.js"
+ln -s ../lib/node_modules/@openai/codex/bin/codex.js "$prefix/bin/codex""#,
+    );
+    let mut bootstrap = Command::new(&fixture);
+    bootstrap
+        .env_clear()
+        .env("HOME", &s.home)
+        .env("PATH", &s.bin);
+    if rustix::process::geteuid().is_root() {
+        bootstrap.uid(65534).gid(65534);
+    }
+    assert!(bootstrap.status().unwrap().success());
+    script(
+        &s.bin.join("npm"),
+        r#"
+test "$1" = install
+while test "$1" != --prefix; do shift; done
+prefix="$2"
+pkg="$prefix/lib/node_modules/@openai/codex"
+mkdir -p "$prefix/bin" "$pkg/bin"
+echo '{"name":"@openai/codex"}' > "$pkg/package.json"
+printf '#!/bin/sh\necho codex-cli 2.0.0\n' > "$pkg/bin/codex.js"
+chmod 755 "$pkg/bin/codex.js"
+ln -s ../lib/node_modules/@openai/codex/bin/codex.js "$prefix/bin/codex""#,
+    );
+    assert_eq!(s.ok(&["host-codex", "status"])["version"], "1.0.0");
+    s.output(&["host-codex", "update", "--version", "1.0.0;true"], false);
+    s.output(&["host-codex", "update", "--version", "3.0.0"], false);
+    assert_eq!(s.ok(&["host-codex", "status"])["version"], "1.0.0");
+    let row = s.ok(&["host-codex", "update", "--version", "2.0.0"]);
+    assert_eq!(row["version"], "2.0.0");
+    assert_eq!(row["previous"], "1.0.0");
+    setup
+        .env("CAVEMAN_CODEX_PATH", "/bin/sh")
+        .args(["host-codex", "status"]);
+    assert!(!setup.output().unwrap().status.success());
+}
+
+#[test]
+fn root_owned_host_update_requires_explicit_safe_path() {
+    if !rustix::process::geteuid().is_root() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let pkg = root.join("lib/node_modules/@openai/codex");
+    let bin = root.join("bin");
+    fs::create_dir_all(pkg.join("bin")).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(pkg.join("package.json"), r#"{"name":"@openai/codex"}"#).unwrap();
+    script(&pkg.join("bin/codex.js"), "echo codex-cli 1.0.0");
+    script(&bin.join("node"), "exit 97");
+    script(
+        &bin.join("npm"),
+        r#"
+case " $* " in *" --ignore-scripts "*) ;; *) exit 98 ;; esac
+while test "$1" != --prefix; do shift; done
+prefix="$2"
+pkg="$prefix/lib/node_modules/@openai/codex"
+mkdir -p "$prefix/bin" "$pkg/bin"
+echo '{"name":"@openai/codex"}' > "$pkg/package.json"
+printf '#!/bin/sh\necho codex-cli 2.0.0\n' > "$pkg/bin/codex.js"
+chmod 755 "$pkg/bin/codex.js"
+ln -s ../lib/node_modules/@openai/codex/bin/codex.js "$prefix/bin/codex""#,
+    );
+    symlink(
+        "../lib/node_modules/@openai/codex/bin/codex.js",
+        bin.join("codex"),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cavectl"));
+    cmd.env_clear().env("HOME", root).env("PATH", &bin).args([
+        "host-codex",
+        "update",
+        "--version",
+        "2.0.0",
+    ]);
+    assert!(!cmd.output().unwrap().status.success());
+    cmd.env("CAVEMAN_CODEX_PATH", bin.join("codex"));
+    fs::set_permissions(&bin, Permissions::from_mode(0o777)).unwrap();
+    assert!(!cmd.output().unwrap().status.success());
+    fs::set_permissions(&bin, Permissions::from_mode(0o755)).unwrap();
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("2.0.0"));
+}
+
+#[test]
+fn fail_closed_on_uid_or_health_errors_and_keep_callback_private() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let s = Sandbox::new();
+    s.install();
+    let input = b"http://localhost:1455/auth/callback?code=unit-test-only&state=opaque";
+    let mut child = s
+        .cmd()
+        .args(["login-callback", "alpha"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input).unwrap();
+    // Leave the pipe open to model an interactive terminal after Enter.
+    stdin.write_all(b"\n").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(fs::read(s.home.join("callback")).unwrap(), input);
+    assert!(
+        !fs::read_to_string(s.home.join("events"))
+            .unwrap()
+            .contains("opaque")
+    );
+    let marker = s.dir().join("state/maintenance");
+    fs::write(s.home.join("unhealthy"), "simulate failed probe").unwrap();
+    s.output(&["stop", "alpha"], false);
+    assert!(s.home.join("active").exists());
+    assert!(!marker.exists());
+    if rustix::process::geteuid().is_root() {
+        std::os::unix::fs::chown(s.dir().join("instance.json"), Some(0), Some(0)).unwrap();
+    } else {
+        fs::set_permissions(s.dir().join("instance.json"), Permissions::from_mode(0o644)).unwrap();
+    }
+    let result = s.output(&["status", "alpha"], false);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("user-owned"));
+}
+
+#[test]
+fn private_proxy_and_trust_survive_image_changes() {
+    let s = Sandbox::new();
+    let source = s.home.join("office.env");
+    let ca = s.home.join("office.crt");
+    let key = s.home.join("office.key");
+    let proxy = "HTTPS_PROXY=http://user:private-test@proxy.example.test:3128\nNO_PROXY=.example.test,localhost\n";
+    fs::write(&source, proxy).unwrap();
+    fs::set_permissions(&source, Permissions::from_mode(0o600)).unwrap();
+    if rustix::process::geteuid().is_root() {
+        std::os::unix::fs::chown(&source, Some(65534), Some(65534)).unwrap();
+    }
+    let openssl = Command::new("openssl")
+        .args([
+            "req",
+            "-new",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            "/CN=Internal integration test CA",
+            "-days",
+            "1",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-keyout",
+        ])
+        .arg(&key)
+        .arg("-out")
+        .arg(&ca)
+        .output()
+        .unwrap();
+    assert!(openssl.status.success());
+    let args = [
+        "install",
+        "alpha",
+        "--bind",
+        "127.0.0.1",
+        "--image",
+        "localhost/caveman:test",
+        "--proxy-file",
+        source.to_str().unwrap(),
+        "--ca-cert",
+        ca.to_str().unwrap(),
+    ];
+    let info = s.ok(&args);
+    let dir = s.dir();
+    let saved = dir.join("upstream.env");
+    let rendered = dir.join("runtime-proxy.env");
+    let trust = dir.join("certs/upstream-0.crt");
+    assert_eq!(fs::read(&trust).unwrap(), fs::read(&ca).unwrap());
+    for p in [&saved, &rendered, &trust] {
+        assert_eq!(p.metadata().unwrap().mode() & 0o077, 0);
+    }
+    let unit = fs::read_to_string(
+        s.home
+            .join(".config/containers/systemd/caveman-alpha.container"),
+    )
+    .unwrap();
+    assert!(unit.contains("HttpProxy=false\nEnvironmentFile="));
+    assert!(!unit.contains("allow_host_loopback=true"));
+    for text in [
+        unit,
+        info.to_string(),
+        fs::read_to_string(s.home.join("events")).unwrap(),
+    ] {
+        assert!(!text.contains("private-test"));
+    }
+    let env = fs::read_to_string(&rendered).unwrap();
+    assert!(env.contains("https_proxy=http://user:private-test@proxy.example.test:3128"));
+    assert!(
+        env.contains("NO_PROXY=localhost,127.0.0.1,::1,host.containers.internal,.example.test\n")
+    );
+    s.ok(&["update", "alpha", "--image", "ghcr.io/example/caveman:v2"]);
+    s.ok(&["rollback", "alpha"]);
+    assert_eq!(fs::read_to_string(&saved).unwrap(), proxy);
+    assert_eq!(fs::read_to_string(&rendered).unwrap(), env);
+    assert_eq!(fs::read(&trust).unwrap(), fs::read(&ca).unwrap());
+    for invalid in [
+        "HTTP_PROXY",
+        "HTTP_PROXY=$(touch /tmp/bad)",
+        "PATH=/bin",
+        "NO_PROXY=x\nNO_PROXY=y",
+    ] {
+        fs::write(&saved, invalid).unwrap();
+        s.output(&["restart", "alpha"], false);
+        assert!(s.home.join("active").exists());
+        assert_eq!(fs::read_to_string(&rendered).unwrap(), env);
+    }
+    fs::write(&saved, "NO_PROXY=192.168.0.0/16\n").unwrap();
+    s.ok(&["restart", "alpha"]);
+    let changed = fs::read_to_string(rendered).unwrap();
+    assert!(!changed.contains("private-test"));
+    assert!(changed.contains("host.containers.internal,192.168.0.0/16"));
+}
+
+#[test]
+fn force_requires_explicit_update_and_maintenance_acknowledgement() {
+    let s = Sandbox::new();
+    let old = s.install();
+    // A second drain probe fails in the mock so an accidental 30-minute wait
+    // fails promptly. Only the explicit --force path may proceed on probe one.
+    fs::write(s.home.join("busy"), "two active streams").unwrap();
+    let update = [
+        "update",
+        "alpha",
+        "--image",
+        "ghcr.io/example/caveman:force-test",
+    ];
+    s.output(&update, false);
+    assert!(s.home.join("active").exists());
+    assert!(s.home.join("polled").exists());
+    assert!(!s.dir().join("state/maintenance").exists());
+    assert_eq!(s.ok(&["status", "alpha"])["image_id"], old["image_id"]);
+    let mut forced = update.to_vec();
+    forced.push("--force");
+    // Maintenance probe fails. Even a forced update must leave the service up.
+    s.output(&forced, false);
+    assert!(s.home.join("active").exists());
+    fs::remove_file(s.home.join("polled")).unwrap();
+    let result = s.output(&forced, true);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("interrupts 2 active requests"));
+    assert_ne!(s.ok(&["status", "alpha"])["image_id"], old["image_id"]);
+    assert_eq!(fs::read_dir(s.dir().join("backups")).unwrap().count(), 1);
+    assert!(!s.dir().join("state/maintenance").exists());
+    for action in ["rollback", "stop", "restart", "start"] {
+        s.output(&[action, "alpha", "--force"], false);
+    }
+}
+
+#[test]
+fn provided_server_leaf_and_matching_key_persist_across_update() {
+    let s = Sandbox::new();
+    let cert = s.home.join("lan-leaf.pem");
+    let key = s.home.join("lan-key.pem");
+    let make_leaf = |ip: &str| {
+        let output = Command::new("openssl")
+            .args([
+                "req",
+                "-new",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-subj",
+                "/CN=LAN test endpoint",
+                "-days",
+                "1",
+                "-addext",
+                "basicConstraints=critical,CA:FALSE",
+                "-addext",
+                "extendedKeyUsage=serverAuth",
+                "-addext",
+                &format!("subjectAltName=IP:{ip}"),
+                "-keyout",
+            ])
+            .arg(&key)
+            .arg("-out")
+            .arg(&cert)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        if rustix::process::geteuid().is_root() {
+            std::os::unix::fs::chown(&key, Some(65534), Some(65534)).unwrap();
+        }
+    };
+    let args = [
+        "install",
+        "alpha",
+        "--bind",
+        "127.0.0.1",
+        "--image",
+        "localhost/caveman:test",
+        "--cert",
+        cert.to_str().unwrap(),
+        "--key",
+        key.to_str().unwrap(),
+    ];
+    make_leaf("127.0.0.2");
+    s.output(&args, false);
+    assert!(!s.dir().exists());
+    make_leaf("127.0.0.1");
+    let first = s.ok(&args);
+    let cert_bytes = fs::read(&cert).unwrap();
+    let key_bytes = fs::read(&key).unwrap();
+    fs::remove_file(cert).unwrap();
+    fs::remove_file(key).unwrap();
+    let updated = s.ok(&["update", "alpha", "--image", "ghcr.io/example/caveman:v2"]);
+    assert_eq!(first["fingerprint_sha256"], updated["fingerprint_sha256"]);
+    assert_eq!(
+        fs::read(s.dir().join("certs/server.crt")).unwrap(),
+        cert_bytes
+    );
+    assert!(fs::read(s.dir().join("secrets/server.key")).unwrap() == key_bytes);
+}

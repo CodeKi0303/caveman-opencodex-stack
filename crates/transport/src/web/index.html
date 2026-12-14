@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>내 모델 설정 · OpenCodex</title>
+  <link rel="stylesheet" href="/opencodex/app.css">
+  <script defer src="/opencodex/app.js"></script>
+</head>
+<body>
+  <header><div class="wrap bar"><div class="brand"><span class="mark" aria-hidden="true">◈</span>OpenCodex</div><span class="section">모델 게이트웨이</span><button class="plain" id="logout" hidden>로그아웃</button></div></header>
+  <main class="wrap">
+    <article id="pair" class="card">
+      <div class="eyebrow">기기 인증</div>
+      <h1>내 PC와 연결하기</h1>
+      <p>등록한 기기에서 이 브라우저를 승인하면 같은 사용자로 등록된 Windows와 Linux PC의 기본 모델을 관리할 수 있습니다.</p>
+      <div class="codeBox">
+        <button id="start">연결 코드 받기</button>
+        <div id="challenge" hidden><strong id="code"></strong><div id="timer"></div></div>
+      </div>
+      <ol>
+        <li><b>Windows</b>의 Control Room에서 <b>내 모델 → 브라우저 승인</b>을 사용하세요. <b>Linux</b>에서는 <code>caveman-client web</code>을 실행하세요.</li>
+        <li>위에 표시된 코드를 앱에 입력하세요. 승인되면 이 화면이 자동으로 바뀝니다.</li>
+      </ol>
+      <p class="note">직접 연 페이지의 코드만 승인하세요. 암호나 API 키를 입력할 필요가 없습니다.</p>
+    </article>
+    <div id="account" hidden>
+      <div class="heading">
+        <div><div class="eyebrow">개인 설정</div><h1>내 Codex 모델</h1></div>
+        <button class="plain" id="refresh">목록 새로고침</button>
+      </div>
+      <p class="intro">저장하면 브리지가 실행 중인 내 PC에 자동으로 반영됩니다. 변경 후에는 새 Codex 세션을 열어 확인하세요.</p>
+      <div class="columns">
+        <section class="card choose">
+          <div class="row"><h2>기본 모델 선택</h2><span id="count"></span></div>
+          <label for="filter" class="sr">모델 검색</label>
+          <input type="search" autocomplete="off" id="filter" placeholder="모델 이름 또는 ID 검색">
+          <fieldset id="choices"><legend class="sr">사용할 모델</legend></fieldset>
+          <div class="actions">
+            <button id="save" disabled>내 PC에 적용</button>
+            <button id="reset" class="plain" disabled>원래 모델로 복원</button>
+          </div>
+          <p class="note">복원하면 각 PC의 기존 모델로 돌아갑니다. 게이트웨이 연결은 유지됩니다.</p>
+        </section>
+        <aside>
+          <section class="card highlight"><div class="eyebrow">저장된 기본 모델</div><strong id="active"></strong><p id="progress"></p></section>
+          <section class="card"><div class="row"><h2>내 기기</h2><span id="devicesCount"></span></div><ul id="devices"></ul>
+          <p class="note">오프라인 기기는 다시 연결하면 반영됩니다. 기기 추가 시 발급 화면에서 같은 사용자의 기존 장치 ID를 입력하세요.</p></section>
+        </aside>
+      </div>
+    </div>
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+  </main>
+</body></html>
