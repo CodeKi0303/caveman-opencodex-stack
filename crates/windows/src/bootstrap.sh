@@ -18,7 +18,8 @@ remote_control=8c0a27bfd7df0b7021e2de609b1a80e7ffc07fa70be8f79f5c1c98f55173bd99
 previous_probe_control=9db4bdeb64659f08137ee474041b5abe125217fbc30ea351a128f221932a0637
 alpha1_control=789f8b0f182b6d7f9da88301904bc9f63ce13388440289442e774a039b0ac988
 alpha2_control=b8871913b35303251e1c3a8452103b9ae10d15923f51103dcb865dfd314ac0c8
-recognized_control() { [[ $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
+alpha3_control=8003aa0341a4c3a33a7a478cf10863bcce54a8a62dcdd8b9d22f97ce87079411
+recognized_control() { [[ $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
 case "$mode" in inspect|install|issuer|controller|maintenance) ;; *) exit 2 ;; esac
 fail() { printf 'CAVE2_ERROR|%s\n' "$1"; exit 1; }
 caller=$(id -un) || fail invalid_owner
@@ -175,11 +176,18 @@ if [[ $mode == maintenance ]]; then
     # Use the verified release for one operation, including network checks.
     # No package installation or persistent tool replacement is performed.
     shift 5
+    if [[ $# == 1 && $1 == list ]]; then
+        [[ -x $release/bin/cavectl && ! -L $release/bin/cavectl &&
+            $(sha256sum <"$release/bin/cavectl" | cut -d' ' -f1) == "${tool_digest,,}" ]] || fail checksum
+        env -i "${environment[@]}" "$release/bin/cavectl" list --json </dev/null
+        exit 0
+    fi
     [[ ${2:-} =~ ^[a-z][a-z0-9-]{0,30}$ ]] || fail command
     if [[ ${1:-} == update ]]; then
         [[ $# == 4 && $3 == --image && $4 =~ ^[[:alnum:]][[:alnum:]_./:@-]*$ ]] || fail command
     elif [[ ${1:-} == delete ]]; then
-        [[ $# == 6 && $3 == --confirm && $4 == "$2" && $5 == --fingerprint &&
+        [[ ( $# == 6 || ( $# == 7 && ${7:-} == --remove-image ) ) &&
+           $3 == --confirm && $4 == "$2" && $5 == --fingerprint &&
            $6 =~ ^[a-fA-F0-9]{64}$ && $2 != *- ]] || fail command
     elif [[ ${1:-} == network ]]; then
         [[ ( $# == 8 || $# == 9 ) && $2 != *- && $3 =~ ^[a-fA-F0-9]{64}$ &&
@@ -194,7 +202,7 @@ if [[ $mode == maintenance ]]; then
         esac
         environment+=("SSH_CONNECTION=${SSH_CONNECTION:-}")
     else
-        [[ $# == 2 && ${1:-} == rollback ]] || fail command
+        [[ $# == 2 && ( ${1:-} == rollback || ${1:-} == status ) ]] || fail command
     fi
     [[ -x $release/bin/cavectl && ! -L $release/bin/cavectl &&
         $(sha256sum <"$release/bin/cavectl" | cut -d' ' -f1) == "${tool_digest,,}" ]] || fail checksum

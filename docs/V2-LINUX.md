@@ -39,7 +39,7 @@ cavectl status lab
 자동 관리 포트는 18801부터 찾습니다. 일반·관리 포트의 자동 선택 범위는 각각 1,000개입니다. 아래 명령은 8080·8443을 선호하되 이미 점유된 경우 다른 번호를 고릅니다. CLI에서 직접 지정한 번호는 기본적으로 고정됩니다. `--allow-port-fallback`을 추가할 때만 다른 번호를 허용합니다.
 
 ```bash
-cavectl install lab --bind 192.168.1.20 --port 8080 --admin-port 8443 --allow-port-fallback --image localhost/caveman-stack:v2.0.0-alpha.3 --dry-run
+cavectl install lab --bind 192.168.1.20 --port 8080 --admin-port 8443 --allow-port-fallback --image localhost/caveman-stack:v2.0.0-alpha.4 --dry-run
 ```
 
 `--dry-run`의 결과는 예상값입니다. 실행 시 서버 상태를 다시 검사합니다. Linux 네트워크 네임스페이스에 임시로 포트를 예약해 다른 로그인 계정의 동시 설치와 충돌을 방지합니다. 같은 계정의 다른 설치는 최대 120초 동안 먼저 진행 중인 작업을 기다립니다. 다른 계정의 중지된 서비스에 대한 예약은 조회하지 않습니다. 이미 발급된 장치의 주소를 보존하기 위해 기존 Pod를 시작할 때는 포트를 자동 변경하지 않습니다.
@@ -111,6 +111,18 @@ root로 직접 접속하고 UFW가 활성화된 환경에서는 사용자 승인
 - 이 제어창이 추가한 외부 규칙은 `/etc/ufw/after.rules`에서 `caveman-out-v1-`로 구분합니다. 승인 시 확인한 대상과 적용 직전의 대상이 달라지면 중단합니다. 적용 후 검증이 실패하면 자동 복구합니다. 이 버전으로 Pod를 삭제할 때 관련 규칙도 함께 제거합니다.
 - 등록 전 실제 요청 검사는 SSH 소유자가 별도 검증값을 생성합니다. 120초 이내, 해당 PC 주소에서 한 번만 모델 요청에 사용할 수 있으며 관리자 화면이나 새 기기 등록에는 사용할 수 없습니다. 검사가 끝나면 검증값을 제거합니다. 이 기능은 새 Pod 이미지에서 지원됩니다.
 
+## 이전 서비스 복구
+
+Podman 4.9에서 이전 Quadlet의 프록시 설정을 해석하지 못했다면 같은 계정으로 해당 배포본의 관리 도구를 갱신하고 기존 Pod를 시작합니다. 일반 서비스의 포트 충돌이나 외부 네트워크 문제는 별도로 확인하세요.
+
+```sh
+bash scripts/v2/install-linux.sh --server --control-only
+cavectl list
+cavectl start lab
+```
+
+상태가 `missing`이면 systemd에 서비스가 생성되지 않은 상태입니다. 시작할 때 검증된 이전 설정을 `PodmanArgs=--http-proxy=false` 형식으로 바꾸고 다시 로드합니다. 실행 중이거나 등록 정보가 다른 서비스의 설정은 변경하지 않습니다.
+
 ## Pod 삭제 및 데이터 보관
 
 Windows 제어창에서는 **서버 관리 → Pod 삭제…**를 이용합니다. 이 버전의 관리 도구를 설치한 Linux 호스트에서는 Pod 소유자가 `cavectl list --json`으로 이름과 `fingerprint_sha256`을 확인하고 아래 명령의 `lab` 두 곳과 지문 값을 바꿔 실행할 수 있습니다.
@@ -118,6 +130,10 @@ Windows 제어창에서는 **서버 관리 → Pod 삭제…**를 이용합니�
 ```sh
 cavectl delete lab --confirm lab --fingerprint '목록에서 확인한 64자리 지문'
 ```
+
+CLI에서 이미지를 함께 정리하려면 삭제 명령 끝에 `--remove-image`를 추가하세요. 기본 동작은 이미지 보존입니다. 등록 해제 후 다른 Pod의 저장된 이미지와 실행 중인 컨테이너, 중지된 컨테이너를 확인합니다. 배포 시 확인한 단일 태그와 이미지 ID가 일치하고 참조가 없을 때만 ID를 지정해 정리합니다. 강제 삭제와 저장소 일괄 정리는 실행하지 않습니다.
+
+`--json` 출력의 `image_cleanup`은 정리 결과를 나타냅니다. `removed`는 제거, `absent`는 이미 없음, `kept`는 보존 선택입니다. `shared_pod`와 `shared_container`는 다른 사용처가 있다는 뜻입니다. `custom`과 `other_tags`는 보호 대상이며, `failed`와 `unverified`는 정리나 확인에 실패한 경우입니다. 이미지 정리가 실패해도 완료된 등록 해제는 유지합니다.
 
 삭제는 해당 Pod의 요청이 끝날 때까지 최대 30분 기다린 뒤 서비스 등록과 컨테이너를 제거합니다. 이름과 인증서 지문이 선택 당시와 다르거나 다른 서비스가 같은 이름을 사용하면 삭제하지 않습니다. 제어창에서 이 Pod에 추가한 허용 규칙은 함께 정리합니다. 다른 Pod, 공유 이미지, 수동 방화벽 규칙과 기기의 앱 설정은 유지합니다.
 

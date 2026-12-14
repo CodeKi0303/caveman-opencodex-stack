@@ -69,7 +69,7 @@ Pull=never
 ContainerName=caveman-{name}
 Label=io.caveman.instance={name}
 Network={network}
-HttpProxy=false
+PodmanArgs=--http-proxy=false
 EnvironmentFile={path}/runtime-proxy.env
 Environment=CODEX_CA_CERTIFICATE=/state/company-ca-bundle.pem
 Environment=NODE_EXTRA_CA_CERTS=/state/company-ca-bundle.pem
@@ -199,6 +199,7 @@ mod tests {
             assert!(has("PublishPort=127.0.0.1:18787:8080"));
             assert!(has("PublishPort=127.0.0.1:18801:8443"));
             assert!(has("NoNewPrivileges=true") && has("DropCapability=ALL"));
+            assert!(has("PodmanArgs=--http-proxy=false") && !has("HttpProxy=false"));
         }
     }
 }

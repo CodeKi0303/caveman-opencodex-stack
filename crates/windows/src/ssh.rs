@@ -129,6 +129,31 @@ pub(crate) fn failure(
                 "Deletion stopped because the service or container does not match this Pod.",
             )
         }
+        _ if message.contains("Quadlet generation failed") => t(
+            "서비스 생성에 실패했습니다. Podman과 Quadlet 버전을 확인하세요. 기존 등록은 복구했습니다.",
+            "Unit generation failed. Check Podman and Quadlet versions. Registration was restored.",
+        ),
+        _ if message.contains("Pod service is changing state") => t(
+            "서버가 시작 또는 종료 중입니다. 상태가 안정되면 목록을 갱신하고 다시 시도하세요.",
+            "The service is changing state. Refresh after the transition and retry.",
+        ),
+        _ if action == Action::Delete
+            && (message.contains("unrelated systemd")
+                || message.contains("unrelated container")
+                || message.contains("identity changed")
+                || message.contains("Quadlet differs")) =>
+        {
+            t(
+                "등록 정보와 서비스 또는 컨테이너가 일치하지 않아 삭제하지 않았습니다. 대상과 소유 계정을 확인하세요.",
+                "Registration or ownership differs. Verify the Pod and its owner. Nothing was deleted.",
+            )
+        }
+        _ if action == Action::Delete && message.contains("systemd service query unavailable") => {
+            t(
+                "서비스 관리자에 연결할 수 없어 삭제하지 않았습니다. 설치한 계정의 systemd 세션을 확인하세요.",
+                "Cannot verify systemd. Check the owner's session before deleting.",
+            )
+        }
         _ if action == Action::Delete && message.contains("active requests remain") => t(
             "진행 중인 요청이 남아 있어 삭제하지 않았습니다. 요청이 끝나면 다시 시도하세요.",
             "Requests are still active. Try again when they finish.",
@@ -443,11 +468,20 @@ fn pod_name(row: &Value) -> Result<&str> {
         .context(invalid_reply())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inactive {
+    Missing,
+    Failed,
+    Retrying,
+    Changing,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pod {
     pub name: String,
     pub fingerprint: Option<String>,
     pub active: bool,
+    pub inactive: Option<Inactive>,
     pub ip: Ipv4Addr,
     pub port: u16,
     pub admin_port: Option<u16>,
@@ -468,6 +502,19 @@ impl Pod {
             .filter(|p| *p >= 1024)
             .context(invalid_reply())?;
         let active = row["active"].as_bool().context(invalid_reply())?;
+        let inactive = match (active, &row["service_state"]) {
+            (_, Value::Null) => None,
+            (true, Value::String(s)) if s == "running" => None,
+            (false, Value::String(s)) => match s.as_str() {
+                "stopped" => None,
+                "missing" => Some(Inactive::Missing),
+                "failed" => Some(Inactive::Failed),
+                "retrying" => Some(Inactive::Retrying),
+                "changing" => Some(Inactive::Changing),
+                _ => bail!("{}", invalid_reply()),
+            },
+            _ => bail!("{}", invalid_reply()),
+        };
         let admin_port = match &row["admin_port"] {
             Value::Null => None,
             value => Some(
@@ -490,6 +537,7 @@ impl Pod {
                 .filter(|v| admin::fingerprint(v))
                 .map(str::to_owned),
             active,
+            inactive,
             ip,
             port,
             admin_port,
@@ -500,7 +548,13 @@ impl Pod {
         if self.active {
             t("실행 중", "Running")
         } else {
-            t("중지됨", "Stopped")
+            match self.inactive {
+                None => t("중지됨", "Stopped"),
+                Some(Inactive::Missing) => t("생성 실패", "No unit"),
+                Some(Inactive::Failed) => t("시작 실패", "Failed"),
+                Some(Inactive::Retrying) => t("재시도 중", "Retrying"),
+                Some(Inactive::Changing) => t("전환 중", "Changing"),
+            }
         }
     }
     pub fn endpoint(&self) -> String {
@@ -542,6 +596,7 @@ fn pod_rows(rows: &Value) -> Result<Vec<Pod>> {
 pub struct Deleted {
     pub name: String,
     pub archive: String,
+    pub image_note: &'static str,
     pub pods: Option<Vec<Pod>>,
 }
 
@@ -572,14 +627,46 @@ fn delete_receipt(bytes: &[u8], expected: &str) -> Result<Deleted> {
     Ok(Deleted {
         name: expected.to_owned(),
         archive: archive.to_owned(),
+        image_note: match row["image_cleanup"].as_str() {
+            Some("removed") => t("서버 이미지 삭제 완료", "Server image removed"),
+            Some("absent") => t("서버에 해당 이미지가 없습니다.", "Image already absent."),
+            Some("shared_pod") => t(
+                "다른 Pod가 사용해 이미지를 유지했습니다.",
+                "Image kept for another Pod.",
+            ),
+            Some("shared_container") => t(
+                "다른 컨테이너가 참조해 이미지를 유지했습니다.",
+                "Another container still uses the image.",
+            ),
+            Some("other_tags") => t(
+                "별도 태그가 있는 이미지는 유지했습니다.",
+                "Image kept because it has other tags.",
+            ),
+            Some("custom") => t(
+                "별도 설치한 이미지는 유지했습니다.",
+                "Custom image retained.",
+            ),
+            Some("kept") | None => t("이미지를 유지했습니다.", "Image retained."),
+            Some("failed") => t(
+                "Pod는 삭제됐지만 이미지 정리에 실패했습니다.",
+                "Pod deleted. Image removal failed.",
+            ),
+            _ => t(
+                "Pod는 삭제됐습니다. 이미지 사용 여부를 확인하지 못했습니다.",
+                "Pod deleted. Could not verify image cleanup.",
+            ),
+        },
         pods,
     })
 }
 
-pub fn delete_pod(host: &str, owner: &str, pod: &Pod) -> Result<Deleted> {
+pub fn delete_pod(host: &str, owner: &str, pod: &Pod, remove_image: bool) -> Result<Deleted> {
     let fingerprint = pod.fingerprint.as_deref().context(invalid_reply())?;
-    let command = admin::command(Action::Delete, &pod.name, "", fingerprint, false)
+    let mut command = admin::command(Action::Delete, &pod.name, "", fingerprint, false)
         .context(invalid_reply())?;
+    if remove_image {
+        command.push_str(" --remove-image");
+    }
     let bytes = crate::bootstrap::maintenance(host, owner, &command, Action::Delete, &pod.name)?;
     delete_receipt(&bytes, &pod.name).map_err(|_| {
         anyhow::anyhow!(t(
@@ -616,7 +703,7 @@ pub fn pod_operation(
             && command.starts_with("cavectl "),
         "Invalid Pod operation"
     );
-    let bytes = if matches!(action, Update | Rollback) {
+    let bytes = if matches!(action, Update | Rollback | Status) {
         crate::bootstrap::maintenance(host, owner, command, action, expected)?
     } else {
         execute(
@@ -791,6 +878,25 @@ mod tests {
             bad[field] = value.into();
             assert!(parse(&bad).is_err());
         }
+        let mut notes = std::collections::HashSet::new();
+        for key in [
+            "removed",
+            "absent",
+            "shared_pod",
+            "shared_container",
+            "other_tags",
+            "custom",
+            "kept",
+            "failed",
+            "private-diagnostic",
+        ] {
+            let mut v = ok.clone();
+            v["image_cleanup"] = key.into();
+            let receipt = parse(&v)?;
+            assert_eq!(receipt.pods, Some(vec![]));
+            assert!(!receipt.image_note.contains("private-diagnostic"));
+            assert!(notes.insert(receipt.image_note));
+        }
         let mut incomplete = ok;
         incomplete["pods"] = Value::Null;
         assert!(parse(&incomplete)?.pods.is_none());
@@ -820,6 +926,23 @@ mod tests {
         ] {
             assert!(parse_pods(format!("[{row},{bad}]").as_bytes()).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn stopped_restarting_and_unregistered_units_are_distinct() -> Result<()> {
+        let mut v =
+            serde_json::json!({"name":"lab","bind":"127.0.0.1","port":18787,"active":false});
+        let mut labels = std::collections::HashSet::new();
+        for state in ["stopped", "missing", "failed", "retrying", "changing"] {
+            v["service_state"] = state.into();
+            let p = Pod::parse(&v)?;
+            assert!(!p.active && labels.insert(p.status()));
+        }
+        v["service_state"] = "running".into();
+        assert!(Pod::parse(&v).is_err());
+        v["active"] = true.into();
+        assert!(Pod::parse(&v)?.active);
         Ok(())
     }
 

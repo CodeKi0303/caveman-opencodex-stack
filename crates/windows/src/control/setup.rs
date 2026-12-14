@@ -336,7 +336,11 @@ pub(super) fn list(h: HWND) {
             "Checking this account's Pods.",
         ),
         move || {
-            let result = ssh::pods(&target.host, &target.owner);
+            let result = if legacy_control() {
+                bootstrap::registered_pods(&target.host, &target.owner)
+            } else {
+                ssh::pods(&target.host, &target.owner)
+            };
             Ok((String::new(), Next::Pods(result, previous)))
         },
     );
@@ -525,10 +529,12 @@ pub(super) fn pod_result(h: HWND, pod: ssh::Pod, action: Action) {
             pods.sort_by(|a, b| a.name.cmp(&b.name));
         }
     }
+    if matches!(action, Action::Start | Action::Install)
+        && let Some(c) = CHECKED.lock().unwrap().as_mut()
+    {
+        c.state.legacy_control = false;
+    }
     if action == Action::Install {
-        if let Some(c) = CHECKED.lock().unwrap().as_mut() {
-            c.state.legacy_control = false;
-        }
         set(h, POD_NAME, "");
         set(h, GATEWAY_PORT, "");
         set(h, ADMIN_PORT, "");
@@ -621,12 +627,27 @@ pub(super) fn update_selection(h: HWND) {
     let chosen = pod.is_some();
     set(h, DELETE_NAME, "");
     enable(h, DELETE_CONFIRM, false);
-    enable(h, TO_DELETE, chosen);
+    enable(
+        h,
+        TO_DELETE,
+        pod.as_ref()
+            .is_some_and(|p| p.inactive != Some(ssh::Inactive::Changing)),
+    );
     enable(h, TO_NETWORK, pod.as_ref().is_some_and(|p| p.active));
     for id in [211, TO_ACCESS, TO_MAINT, TO_ISSUE] {
         enable(h, id, chosen);
     }
-    enable(h, 213, pod.as_ref().is_some_and(|p| !p.active));
+    enable(
+        h,
+        213,
+        pod.as_ref().is_some_and(|p| {
+            !p.active
+                && !matches!(
+                    p.inactive,
+                    Some(ssh::Inactive::Retrying | ssh::Inactive::Changing)
+                )
+        }),
+    );
     for id in [214, 215] {
         enable(h, id, pod.as_ref().is_some_and(|p| p.active));
     }
@@ -659,6 +680,7 @@ fn prepare_deletion(h: HWND) -> Result<()> {
             "Refresh the list and select a Pod with a verified identity.",
         )
     );
+    check(h, DELETE_IMAGE, true);
     show_page(h, DELETE_PAGE);
     Ok(())
 }
@@ -674,6 +696,7 @@ fn delete_pod(h: HWND) -> Result<()> {
         )
     );
     let pod = current(h).context("No selected Pod")?;
+    let remove_image = checked(h, DELETE_IMAGE);
     set(h, DELETE_NAME, "");
     enable(h, DELETE_CONFIRM, false);
     task(
@@ -683,13 +706,42 @@ fn delete_pod(h: HWND) -> Result<()> {
             "Waiting for active requests, stopping the Pod and archiving its data.",
         ),
         move || {
-            let result = ssh::delete_pod(&target.host, &target.owner, &pod);
+            let mut result = ssh::delete_pod(&target.host, &target.owner, &pod, remove_image);
+            // A transport error may happen after the remote commit. Query the
+            // registry once, never repeat the deletion or guess an empty list.
+            if !result.as_ref().is_ok_and(|r| r.pods.is_some())
+                && let Ok(rows) = bootstrap::registered_pods(&target.host, &target.owner)
+            {
+                let present = rows
+                    .iter()
+                    .any(|p| p.name == pod.name && p.fingerprint == pod.fingerprint);
+                match result.as_mut() {
+                    Ok(receipt) if !present => receipt.pods = Some(rows),
+                    Err(e) => {
+                        let message = if present {
+                            e.to_string()
+                        } else {
+                            t("목록을 다시 확인했습니다. 선택한 Pod는 더 이상 등록되어 있지 않습니다. 보관 및 이미지 정리 결과는 확인하지 못했습니다.",
+                              "Refreshed the list. This Pod is no longer registered. The archive and image outcome could not be confirmed.").to_owned()
+                        };
+                        return Ok((String::new(), Next::DeleteRechecked(rows, message)));
+                    }
+                    _ => {}
+                }
+            }
             Ok((String::new(), Next::PodDeleted(result)))
         },
     );
     Ok(())
 }
 
+pub(super) fn deletion_rechecked(h: HWND, rows: Vec<ssh::Pod>, message: &str) {
+    if let Some(c) = CHECKED.lock().unwrap().as_mut() {
+        c.state.pods = Some(rows);
+    }
+    present_inventory(h, None);
+    feedback(h, message, true);
+}
 pub(super) fn deleted(h: HWND, result: Result<ssh::Deleted>) {
     let receipt = match result {
         Ok(receipt) => receipt,
@@ -718,9 +770,10 @@ pub(super) fn deleted(h: HWND, result: Result<ssh::Deleted>) {
         _ => t("서버 목록을 갱신했습니다.", "Pod list refreshed."),
     };
     let message = format!(
-        "{}  ·  {}    {note}\r\n~/.local/share/caveman/deleted/{}/",
+        "{}  ·  {}    {note}\r\n{}\r\n~/.local/share/caveman/deleted/{}/",
         receipt.name,
         t("삭제 및 보관 완료", "Deleted and archived"),
+        receipt.image_note,
         receipt.archive
     );
     feedback(h, &message, count.is_none());

@@ -9,6 +9,7 @@ fn row(der: &[u8]) -> Pod {
     Pod {
         name: "lab".into(),
         fingerprint: Some(format!("{:x}", Sha256::digest(der))),
+        inactive: None,
         ip: "192.168.70.61".parse().unwrap(),
         port: 18787,
         admin_port: Some(10100),

@@ -259,13 +259,28 @@ impl Layout {
             }
         }
         let inst = Instance::load(&dir.join("instance.json"), name)?;
-        let unit = self.unit(name);
+        self.registered_quadlet(&inst)?;
+        Ok(inst)
+    }
+
+    pub fn registered_quadlet(&self, inst: &Instance) -> Result<String> {
+        let unit = self.unit(&inst.name);
         private(&unit, false)?;
+        let data = fs::read_to_string(&unit)?;
+        let expected = self.quadlet(inst);
+        // alpha.3 and earlier used a key not recognized by Quadlet 4.9.
+        // Keep strict whole-file verification for both generated formats.
         ensure!(
-            fs::read_to_string(unit)? == self.quadlet(&inst),
+            data == expected
+                || data
+                    == expected.replacen(
+                        "\nPodmanArgs=--http-proxy=false\n",
+                        "\nHttpProxy=false\n",
+                        1
+                    ),
             "Quadlet differs from the managed configuration"
         );
-        Ok(inst)
+        Ok(data)
     }
 
     pub fn all(&self) -> Result<Vec<Instance>> {

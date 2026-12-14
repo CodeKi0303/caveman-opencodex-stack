@@ -54,6 +54,9 @@ enum Action {
         /// Repeat the exact Pod name to confirm.
         #[arg(long)]
         confirm: Name,
+        /// Remove the bundled image only when no remaining Pod or container needs it.
+        #[arg(long)]
+        remove_image: bool,
         /// Certificate fingerprint of the selected instance from list --json.
         #[arg(long)]
         fingerprint: String,

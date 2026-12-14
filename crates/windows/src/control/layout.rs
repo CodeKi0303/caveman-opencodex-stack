@@ -698,11 +698,21 @@ impl Form {
                 "Logins, devices, settings and usage history will be archived on the server.\r\n~/.local/share/caveman/deleted/",
             ),
         );
-        self.label(DELETE_LABEL, LEFT, 324, FULL, "");
+        self.check(
+            DELETE_IMAGE,
+            LEFT,
+            305,
+            FULL,
+            t(
+                "이 Pod만 사용하는 번들 이미지도 삭제 (다른 Pod·컨테이너가 쓰면 유지)",
+                "Remove the bundled image if no other Pod or container uses it",
+            ),
+        );
+        self.label(DELETE_LABEL, LEFT, 345, FULL, "");
         self.edit(
             DELETE_NAME,
             LEFT,
-            355,
+            374,
             FULL,
             t("Pod 이름을 그대로 입력", "Type the exact Pod name"),
         );

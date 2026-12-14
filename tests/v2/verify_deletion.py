@@ -128,13 +128,13 @@ def exercise(tool, fixture, uid, release=None):
         active = manager / "active-caveman-demo"
         def delete(name="demo", confirmation="demo", pin=fingerprint, problem=None):
             return call("delete", name, "--confirm", confirmation, "--fingerprint", pin, failure=problem)
-        def via_upload(confirm="demo", owner=user, corrupt=False, failure=None):
+        def via_upload(confirm="demo", owner=user, corrupt=False, failure=None, extra=""):
             payload, script, digests = release
             # Same quoting and stdin as bootstrap::maintenance_command. Only
             # execute it after chroot and a switch to the synthetic identity.
             quoted = script.replace("'", "'\\''")
             command = (f"exec bash -c '{quoted}' bootstrap maintenance '{owner}' {digests} "
-                       f"delete demo --confirm {confirm} --fingerprint {fingerprint}")
+                       f"delete demo --confirm {confirm} --fingerprint {fingerprint}{extra}")
             proc = subprocess.run(
                 ["/usr/bin/bash", "--noprofile", "--norc", "-c", command],
                 input=payload[:-1] if corrupt else payload, preexec_fn=isolate,
@@ -158,6 +158,8 @@ def exercise(tool, fixture, uid, release=None):
             via_upload(owner="other", failure="wrong_owner")
             via_upload(corrupt=True, failure="checksum")
             via_upload(confirm="other", failure="command")
+            via_upload(extra=" --force", failure="command")
+            via_upload(extra=" --remove-image --remove-image", failure="command")
             intact()
         delete(confirmation="other", problem="confirmation does not match")
         delete(pin="0"*64, problem="identity changed")
@@ -242,6 +244,81 @@ def exercise(tool, fixture, uid, release=None):
         final = delete("other", "other")
         assert final["pods"] == [] and call("list") == []
         assert len(list(archive.iterdir())) == 3
+
+        # A service rejected by Quadlet 4.9 is absent from systemd but its
+        # validated unit file and data still belong to this registration.
+        def legacy():
+            install("demo")
+            call("stop", "demo")
+            assert b"PodmanArgs=--http-proxy=false" in unit.read_bytes()
+            unit.write_bytes(unit.read_bytes().replace(b"PodmanArgs=--http-proxy=false", b"HttpProxy=false"))
+            mark("podman49")
+            assert call("list")[0]["service_state"] == "missing"
+        legacy()
+        saved = unit.read_bytes()
+        f = mark("no-manager")
+        delete(problem="service query unavailable")
+        f.unlink()
+        assert unit.read_bytes() == saved
+        mark("fail-reload")
+        delete(problem="systemctl failed")
+        assert unit.read_bytes() == saved and target.is_dir()
+        if release:
+            outcome = via_upload(extra=" --remove-image")
+        else:
+            outcome = call("delete","demo","--confirm","demo","--fingerprint",fingerprint,"--remove-image")
+        assert outcome["image_cleanup"]=="custom" and outcome["pods"]==[] and call("list")==[]
+        assert (archive/outcome["archive"]/"quadlet.backup").read_bytes()==saved
+        legacy()
+        assert call("start","demo")["active"] and b"PodmanArgs=--http-proxy=false" in unit.read_bytes()
+        call("stop","demo")
+        (manager/"podman49").unlink()
+        f = mark("failed")
+        assert call("list")[0]["service_state"]=="failed"
+        assert delete()["pods"]==[] and not f.exists()
+        install("demo")
+        call("stop","demo")
+        f=mark("auto-restart")
+        assert call("list")[0]["service_state"]=="retrying"
+        orphan=mark("container-caveman-demo")
+        wrong=mark("wrong-image")
+        delete(problem="running or unrelated container")
+        wrong.unlink()
+        assert target.is_dir() and f.exists() and orphan.exists()
+        assert delete()["pods"]==[] and not f.exists() and not orphan.exists()
+        assert not unit.exists() and not target.exists() and call("list")==[]
+        print("isolation="+user+" missing_unit_legacy_repair_failed_autorestart_wrong_image_retained_ok")
+        def bundled(n):
+            call("install",n,"--bind","127.0.0.1","--image","localhost/caveman-stack:v2.0.0-alpha.3")
+            call("stop",n)
+        def clean():
+            if release:
+                return via_upload(extra=" --remove-image")
+            return call("delete","demo","--confirm","demo","--fingerprint",fingerprint,"--remove-image")
+        mark("alpha3")
+        bundled("demo")
+        bundled("other")
+        result=clean()
+        assert result["image_cleanup"]=="shared_pod" and len(result["pods"])==1
+        assert not (manager/"missing-image").exists()
+        assert delete("other","other")["image_cleanup"]=="kept"
+        for flag,expected in [("foreign-consumer","shared_container"),("extra-tag","other_tags"),
+                              ("metadata-error","unverified"),("missing-image","absent"),("image-rm-error","failed")]:
+            bundled("demo")
+            value=mark(flag)
+            before=history().count("image exact id")
+            result=clean()
+            assert result["image_cleanup"]==expected and result["pods"]==[] and not target.exists()
+            assert history().count("image exact id")==before+int(expected=="failed")
+            value.unlink()
+        bundled("demo")
+        mark("fail-reload")
+        call("delete","demo","--confirm","demo","--fingerprint",fingerprint,"--remove-image",failure="systemctl failed")
+        assert not (manager/"missing-image").exists() and target.is_dir()
+        result=clean()
+        assert result["image_cleanup"]=="removed" and result["pods"]==[] and call("list")==[]
+        assert (manager/"missing-image").exists()
+        print("isolation="+user+" image_shared_stopped_pod_vs_code_alias_absent_failure_rollback_removed_ok")
         print("isolation="+user+" active,stopped,empty,archive,identity,permissions,lock,rollback,orphan,reinstall,other_ok"
               + (",packaged_upload_ok" if release else ""))
 

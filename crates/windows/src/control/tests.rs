@@ -515,6 +515,7 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
     let row = crate::ssh::Pod {
         name: "lab".into(),
         fingerprint: Some("a".repeat(64)),
+        inactive: None,
         active: true,
         ip: "192.168.1.20".parse()?,
         port: 18788,
@@ -563,6 +564,9 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
     assert!(visible(h, TO_DELETE));
     action(h, TO_DELETE)?;
     assert!(visible(h, DELETE_NAME) && visible(h, DELETE_CONFIRM));
+    assert!(visible(h, DELETE_IMAGE) && checked(h, DELETE_IMAGE));
+    check(h, DELETE_IMAGE, false);
+    assert!(!checked(h, DELETE_IMAGE));
     assert!(text(h, DESCRIPTION).contains("root"));
     assert!(text(h, DESCRIPTION).contains("192.168.1.20"));
     assert!(text(h, DELETE_DETAILS).contains(&other.endpoint()));
@@ -582,6 +586,11 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
     assert!(action(h, DELETE_CONFIRM).is_err());
     action(h, TO_DELETE)?;
     assert_eq!(unsafe { IsWindowEnabled(item(h, DELETE_CONFIRM)) }, 0);
+    assert!(checked(h, DELETE_IMAGE));
+    setup::deletion_rechecked(h, vec![row.clone()], "No receipt");
+    assert_eq!(setup::count(), Some(1));
+    assert_eq!(unsafe { SendMessageW(item(h, POD), LB_GETCOUNT, 0, 0) }, 1);
+    assert!(setup::current(h).is_none());
     setup::deleted(h, Err(anyhow::anyhow!("Lost connection")));
     assert!(FAILED.load(Ordering::Relaxed));
     assert!(visible(h, PREP_INSTALL) && setup::count().is_none());
@@ -593,6 +602,7 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
         Ok(crate::ssh::Deleted {
             name: "other".into(),
             archive: "other-123-f8a2v9Pcz8".into(),
+            image_note: "shared image retained",
             pods: Some(vec![row.clone()]),
         }),
     );
@@ -600,6 +610,7 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
     assert_eq!(setup::count(), Some(1));
     assert_eq!(unsafe { IsWindowEnabled(item(h, TO_DELETE)) }, 0);
     assert!(text(h, OUTPUT).contains("other-123-f8a2v9Pcz8"));
+    assert!(text(h, OUTPUT).contains("shared image retained"));
     assert!(action(h, TO_DELETE).is_err());
     setup::listed(h, Ok(vec![row.clone()]), "lab");
     action(h, TO_DELETE)?;
@@ -608,10 +619,13 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
         Ok(crate::ssh::Deleted {
             name: "lab".into(),
             archive: "lab-123-abcdefghij".into(),
+            image_note: "image removed",
             pods: Some(vec![]),
         }),
     );
     assert_eq!(setup::count(), Some(0));
+    assert_eq!(unsafe { SendMessageW(item(h, POD), LB_GETCOUNT, 0, 0) }, 0);
+    assert!(text(h, OUTPUT).contains("image removed"));
     assert!(visible(h, POD) && !visible(h, POD_NAME));
     assert_eq!(unsafe { IsWindowEnabled(item(h, TO_DELETE)) }, 0);
     assert_ne!(unsafe { IsWindowEnabled(item(h, TO_NEW)) }, 0);

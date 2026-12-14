@@ -43,7 +43,13 @@ impl Sandbox {
             r#"
 echo "$*" >> "$HOME/events"
 case "$2" in
-  show) echo not-found; exit 4 ;;
+  show)
+    if test "$4" = --value; then echo not-found; exit 4; fi
+    base=$(printf %s "$4" | /usr/bin/cut -d. -f1)
+    echo "SourcePath=$HOME/.config/containers/systemd/$base.container"
+    echo "FragmentPath=/run/user/$(/usr/bin/id -u)/systemd/generator/$4"
+    echo LoadState=loaded
+    if test -f "$HOME/active"; then echo ActiveState=active; else echo ActiveState=inactive; fi ;;
   start) if test -f "$HOME/reject"; then rm "$HOME/reject"; exit 1; fi; touch "$HOME/active" ;;
   stop) rm -f "$HOME/active" ;;
   is-active) test -f "$HOME/active" ;;
@@ -510,7 +516,7 @@ fn private_proxy_and_trust_survive_image_changes() {
             .join(".config/containers/systemd/caveman-alpha.container"),
     )
     .unwrap();
-    assert!(unit.contains("HttpProxy=false\nEnvironmentFile="));
+    assert!(unit.contains("PodmanArgs=--http-proxy=false\nEnvironmentFile="));
     assert!(!unit.contains("allow_host_loopback=true"));
     for text in [
         unit,

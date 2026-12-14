@@ -1,5 +1,6 @@
-//! Delete one registered instance without erasing its state or touching shared images.
+//! Unregister and archive a verified instance before attempting optional image cleanup.
 //! The caller holds Layout::lock throughout the operation.
+use super::service::{State, inspect};
 use super::*;
 
 fn same_instance(paths: &Layout, name: &Name, fingerprint: &str) -> Result<Instance> {
@@ -11,60 +12,63 @@ fn same_instance(paths: &Layout, name: &Name, fingerprint: &str) -> Result<Insta
     Ok(i)
 }
 
-fn service_state(paths: &Layout, name: &Name) -> Result<String> {
-    let unit = format!("caveman-{name}.service");
-    let raw = checked(systemd().args([
-        "show",
-        "--property=SourcePath,FragmentPath,LoadState,ActiveState",
-        &unit,
-    ]))?;
-    let property = |key: &str| raw.lines().find_map(|line| line.strip_prefix(key));
-    let runtime = if paths.system {
-        PathBuf::from("/run")
-    } else {
-        PathBuf::from(format!("/run/user/{}", rustix::process::geteuid().as_raw()))
-    };
-    let expected_fragment = runtime.join("systemd/generator").join(&unit);
-    ensure!(
-        property("SourcePath=") == paths.unit(name).to_str()
-            && property("FragmentPath=") == expected_fragment.to_str()
-            && property("LoadState=") == Some("loaded"),
-        "refusing to delete an unrelated systemd unit"
-    );
-    match property("ActiveState=") {
-        Some(state @ ("active" | "inactive" | "failed")) => Ok(state.to_owned()),
-        _ => bail!("Pod service is changing state"),
-    }
-}
-
-fn stopped_container(name: &Name) -> Result<()> {
-    // Quadlet normally removes its own container at stop. Only a stopped orphan
-    // with the matching management label may be removed, and only by exact ID.
+// Podman normally removes the container on stop. A failed launch can
+// leave a stopped orphan. Verify the pinned image, management label, state
+// and full ID before considering it for removal. Do not use rm --force.
+fn stopped_id(instance: &Instance) -> Result<Option<String>> {
+    let name = &instance.name;
     let container = format!("caveman-{name}");
     let exists = tool("podman")
         .args(["container", "exists", &container])
         .output()?;
     if exists.status.code() == Some(1) {
-        return Ok(());
+        return Ok(None);
     }
     ensure!(exists.status.success(), "container state unavailable");
     let record = checked(tool("podman").args([
         "container",
         "inspect",
         "--format",
-        r#"{{.Id}} {{ index .Config.Labels "io.caveman.instance" }} {{.State.Status}}"#,
+        r#"{{.Id}} {{ index .Config.Labels "io.caveman.instance" }} {{.State.Status}} {{.Image}}"#,
         &container,
     ]))?;
     let parts = record.split_ascii_whitespace().collect::<Vec<_>>();
     ensure!(
-        parts.len() == 3
+        parts.len() == 4
             && hex_digest(parts[0])
             && parts[1] == name.to_string()
-            && matches!(parts[2], "exited" | "stopped" | "created" | "configured"),
+            && matches!(parts[2], "exited" | "stopped" | "created" | "configured")
+            && parts[3].trim_start_matches("sha256:")
+                == instance.image_id.trim_start_matches("sha256:"),
         "refusing to delete a running or unrelated container"
     );
-    checked(tool("podman").args(["container", "rm", parts[0]]))?;
-    Ok(())
+    Ok(Some(parts[0].to_owned()))
+}
+
+fn quiesce(paths: &Layout, instance: &Instance) -> Result<bool> {
+    let name = &instance.name;
+    let state = inspect(paths, name)?;
+    match state {
+        State::Active => {
+            verify_container(name, false)?;
+            stop(paths, instance, false)?;
+            Ok(true)
+        }
+        State::Retrying => {
+            // A crashed unit can wait in activating/auto-restart forever.
+            // There must be no running container or work to drain before
+            // asking the verified unit's manager to cancel the next retry.
+            stopped_id(instance)?;
+            ensure!(
+                inspect(paths, name)? == State::Retrying,
+                "Pod service is changing state"
+            );
+            system("stop", name)?;
+            Ok(false)
+        }
+        State::Changing => bail!("Pod service is changing state"),
+        State::Stopped | State::Failed | State::Missing => Ok(false),
+    }
 }
 
 fn archive(paths: &Layout, instance: &Instance) -> Result<PathBuf> {
@@ -73,7 +77,7 @@ fn archive(paths: &Layout, instance: &Instance) -> Result<PathBuf> {
     private_dir(&root)?;
     let dir = paths.dir(name);
     let unit = paths.unit(name);
-    let saved_unit = paths.quadlet(instance);
+    let saved_unit = paths.registered_quadlet(instance)?;
     let prefix = format!(
         "{name}-{}-",
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()
@@ -91,21 +95,25 @@ fn archive(paths: &Layout, instance: &Instance) -> Result<PathBuf> {
     let mut detached = false;
     let mut stopped = false;
     let result = (|| -> Result<()> {
-        let state = service_state(paths, name)?;
-        verify_container(name, state != "active")?;
-        if state == "active" {
-            stop(paths, instance, false)?;
-            stopped = true;
+        stopped = quiesce(paths, instance)?;
+        match inspect(paths, name)? {
+            State::Failed => system("reset-failed", name)?,
+            State::Stopped | State::Missing => {}
+            _ => bail!("Pod service is changing state"),
         }
-        let state = service_state(paths, name)?;
-        ensure!(state != "active", "Pod service is changing state");
-        if state == "failed" {
-            system("reset-failed", name)?;
+        if let Some(id) = stopped_id(instance)? {
+            checked(tool("podman").args(["container", "rm", &id]))?;
         }
-        stopped_container(name)?;
+        ensure!(
+            matches!(
+                inspect(paths, name)?,
+                State::Stopped | State::Missing | State::Failed
+            ),
+            "Pod service is changing state"
+        );
         let current = same_instance(paths, name, &instance.fingerprint_sha256)?;
         ensure!(
-            paths.quadlet(&current) == saved_unit,
+            paths.registered_quadlet(&current)? == saved_unit && current.image == instance.image,
             "selected Pod identity changed"
         );
         fs::remove_file(&unit)?;
@@ -136,7 +144,10 @@ fn archive(paths: &Layout, instance: &Instance) -> Result<PathBuf> {
         if stopped {
             let restart = || -> Result<()> {
                 same_instance(paths, name, &instance.fingerprint_sha256)?;
-                service_state(paths, name)?;
+                ensure!(
+                    matches!(inspect(paths, name)?, State::Stopped | State::Failed),
+                    "Pod service is changing state"
+                );
                 verify_container(name, true)?;
                 system("start", name)
             };
@@ -156,26 +167,38 @@ pub(super) fn delete(
     name: &Name,
     confirm: &Name,
     fingerprint: &str,
+    remove_image: bool,
     as_json: bool,
 ) -> Result<()> {
     ensure!(name == confirm, "Pod name confirmation does not match");
     let instance = same_instance(paths, name, fingerprint)?;
     let folder = archive(paths, &instance)?;
+    // The deletion has committed. Cleanup or refresh failures cannot make
+    // the Pod reappear or justify rerunning a destructive command.
+    let image = super::images::cleanup(paths, &instance, remove_image);
     if as_json {
         // A subsequent status query may fail independently of the deletion.
         // Return the commit receipt even if another Pod cannot be inspected.
         let remaining = paths
             .all()
-            .and_then(|all| all.iter().map(status).collect::<Result<Vec<_>>>())
+            .and_then(|all| {
+                all.iter()
+                    .map(|i| status(paths, i))
+                    .collect::<Result<Vec<_>>>()
+            })
             .ok();
         let receipt = json!({
             "deleted": name,
             "archive": folder.file_name().and_then(|v| v.to_str()),
             "pods": remaining,
+            "image_cleanup": image,
         });
         println!("{receipt}");
     } else {
-        println!("Deleted {name}. Data saved in {}", folder.display());
+        println!(
+            "Deleted {name}. Data saved in {}. Image cleanup {image}.",
+            folder.display()
+        );
     }
     Ok(())
 }

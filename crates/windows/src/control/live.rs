@@ -686,7 +686,7 @@ mod isolated_pod {
         );
         let target = setup::Target { host, owner };
         let result = exercise(&target, &pod);
-        let receipt = ssh::delete_pod(&target.host, &target.owner, &pod)?;
+        let receipt = ssh::delete_pod(&target.host, &target.owner, &pod, false)?;
         ensure!(receipt.name == name && ssh::pods(&target.host, &target.owner)? == original);
         println!("CHECK_E2E new_pod_retired=true original_inventory_unchanged=true");
         result

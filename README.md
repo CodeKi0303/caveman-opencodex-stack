@@ -2,9 +2,17 @@
 
 **[OpenCodex 대시보드와 사용자별 원격 PC 연결 안내](docs/V2-PERSONAL.md)** · [Windows 제어창](docs/V2-WINDOWS.md) · [Linux](docs/V2-LINUX.md)
 
-개인용 Linux 서버 한 대에 사용자별 AI 게이트웨이를 설치하고 Windows에서 연결을 관리합니다. 이 버전은 **v2.0.0-alpha.3 시험판**입니다. 기존 v1 서비스와 별도 이름·포트·저장소를 사용하세요.
+개인용 Linux 서버 한 대에 사용자별 AI 게이트웨이를 설치하고 Windows에서 연결을 관리합니다. 이 버전은 **v2.0.0-alpha.4 시험판**입니다. 기존 v1 서비스와 별도 이름·포트·저장소를 사용하세요.
 
 설치 직후 **연결 검사 → Pod 외부 통신 설정**에서 DNS와 HTTPS를 확인하고, **실제 Codex 요청…**에서 승인하면 실제 모델의 응답까지 확인할 수 있습니다. 등록된 기기는 **내 연결**에서도 실요청을 시험할 수 있습니다.
+
+## 이전 버전에서 중지된 Pod
+
+새 ZIP의 제어창으로 처음 설치한 SSH 계정에 연결하고 **서버 관리**에서 기존 Pod를 선택하세요. 시작에 실패한 Pod도 새로 만들 필요가 없습니다.
+
+- **시작**을 선택하면 설치 기록을 확인하고 필요 시 해당 계정의 관리 도구를 갱신합니다. 서비스 생성에 실패한 경우 기존 주소, 인증서, 장치와 데이터를 유지한 채 서비스 등록을 복구합니다.
+- **Pod 삭제…**에서 이름을 확인하고 **보관 후 Pod 삭제**를 누르면 등록이 해제됩니다. 전용 번들 이미지를 정리할 수 있습니다. 다른 Pod나 별도 컨테이너가 참조하는 이미지는 유지됩니다.
+- VS Code에서 이미지의 Run을 누르면 기존 서비스와 별개의 컨테이너가 생길 수 있습니다. 등록된 Pod는 제어창에서 시작하세요.
 
 ## 여러 사람이 한 서버를 쓸 때
 
@@ -14,7 +22,7 @@
 
 ## Windows ZIP에서 시작하기
 
-[Windows x64 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.3/caveman-windows-x86_64.zip) · [모든 다운로드와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.3)
+[Windows x64 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.4/caveman-windows-x86_64.zip) · [모든 다운로드와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.4)
 
 ZIP 전체를 한 폴더에 풀고 `ControlRoom.exe`를 여세요. 이전 버전의 제어창이 열려 있으면 먼저 닫으세요.
 

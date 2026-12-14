@@ -183,6 +183,7 @@ const DELETE_LABEL: i32 = 468;
 const DELETE_NAME: i32 = 469;
 const DELETE_CANCEL: i32 = 470;
 const DELETE_CONFIRM: i32 = 471;
+const DELETE_IMAGE: i32 = 518;
 const NETWORK_PAGE: i32 = 29;
 const OUTBOUND_PAGE: i32 = 30;
 const NET_EXTERNAL: i32 = 501;
@@ -262,6 +263,7 @@ enum Next {
     PodChanged(crate::ssh::Pod, Action),
     Network(Result<crate::network::Report>),
     PodDeleted(Result<crate::ssh::Deleted>),
+    DeleteRechecked(Vec<crate::ssh::Pod>, String),
     Issued(setup::SavedFile),
     Downloaded(PathBuf),
 }
@@ -691,6 +693,9 @@ fn finished(h: HWND) {
                 }
                 Next::Network(report) => lan::finished_check(h, report),
                 Next::PodDeleted(result) => setup::deleted(h, result),
+                Next::DeleteRechecked(rows, message) => {
+                    setup::deletion_rechecked(h, rows, &message)
+                }
                 Next::Issued(file) => setup::issued(h, file),
                 Next::Downloaded(path) => setup::downloaded(h, path),
             }
@@ -868,7 +873,7 @@ fn administer(h: HWND, action: Action) -> Result<()> {
             "Pod 이름, 사설 IP, 이미지:태그, 장치 ID 또는 CLI 버전(x.y.z)을 확인하세요.",
             "Check Pod name, private IP, image:tag, device ID or CLI version (x.y.z).",
         ))?;
-    let update_controller = action == Install && setup::legacy_control();
+    let update_controller = matches!(action, Install | Start) && setup::legacy_control();
     if action == Install {
         command.push_str(&setup::port_args(h)?);
     }
@@ -892,6 +897,19 @@ fn administer(h: HWND, action: Action) -> Result<()> {
     let setup::Target { host, owner } = target;
     if !matches!(action, Install | List | Status | HostStatus | Devices) {
         let explanation = match action {
+            Start if update_controller => t(
+                "이 계정의 설치 기록을 확인하고 관리 도구 cavectl을 먼저 갱신합니다. 기존 Pod의 서비스가 생성되지 않았다면 호환 설정으로 복구하고 시작합니다. 주소와 저장된 데이터는 유지됩니다.",
+                "Verify this account’s installation receipt and update cavectl. Recreate a missing service from the verified registration before starting it. Addresses and data are preserved.",
+            ),
+            Start
+                if setup::current(h)
+                    .is_some_and(|pod| pod.inactive == Some(crate::ssh::Inactive::Missing)) =>
+            {
+                t(
+                    "등록된 설정을 확인한 뒤 누락된 서비스를 다시 만들고 시작합니다. 주소와 저장된 데이터는 유지됩니다.",
+                    "Rebuild the missing service from the verified registration and start it. Addresses and data are preserved.",
+                )
+            }
             HostUpdate => t(
                 "Linux 호스트의 기존 Codex CLI를 변경합니다. Windows 앱과 Pod에는 영향이 없습니다.",
                 "Changes the existing Codex CLI on the Linux host. Windows apps and the Pod are unaffected.",
@@ -969,7 +987,7 @@ fn action(h: HWND, id: i32) -> Result<()> {
         PRIMARY => action(h, primary_action(status(), client::is_applied()?).0)?,
         TO_SETUP => show_page(h, REMOTE),
         AUTO_ADMIN => set(h, ADMIN_PORT, t("자동", "auto")),
-        PORT_FALLBACK => {}
+        PORT_FALLBACK | DELETE_IMAGE => {}
         TO_NETWORK | NET_BACK | NET_CHECK_SERVICE | NET_CHECK_ADMIN | NET_RETRY | NET_ISSUE
         | NET_ALLOW | NET_REVOKE | NET_EGRESS | NET_LIVE | OUT_ALLOW | OUT_REVOKE | OUT_BACK
         | OUT_RETRY => lan::handle(h, id)?,

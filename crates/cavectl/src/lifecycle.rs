@@ -25,7 +25,9 @@ const SUPERVISOR: &str = "/app/caveman-supervisor";
 const DRAIN_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 mod deletion;
+mod images;
 pub(crate) mod network;
+mod service;
 
 fn systemd_scope() -> &'static str {
     if rustix::process::geteuid().is_root() {
@@ -261,9 +263,11 @@ fn stop(paths: &Layout, i: &Instance, force: bool) -> Result<()> {
     system("stop", &i.name)
 }
 
-fn status(i: &Instance) -> Result<Value> {
+fn status(paths: &Layout, i: &Instance) -> Result<Value> {
     let mut row = serde_json::to_value(i)?;
-    let running = active(&i.name)?;
+    let state = service::inspect(paths, &i.name)?;
+    let running = state == service::State::Active;
+    row["service_state"] = json!(state.label());
     row["active"] = json!(running);
     row["pod_codex"] = if running && verify_container(&i.name, false).is_ok() {
         json!(checked(pod_exec(&i.name, false).args([CODEX, "--version"])).ok())
@@ -273,8 +277,8 @@ fn status(i: &Instance) -> Result<Value> {
     Ok(row)
 }
 
-fn report(i: &Instance, json: bool) -> Result<()> {
-    let row = status(i)?;
+fn report(paths: &Layout, i: &Instance, json: bool) -> Result<()> {
+    let row = status(paths, i)?;
     if json {
         println!("{row}");
     } else {
@@ -283,11 +287,7 @@ fn report(i: &Instance, json: bool) -> Result<()> {
             i.name,
             i.bind,
             i.port,
-            if row["active"] == true {
-                "running"
-            } else {
-                "stopped"
-            },
+            row["service_state"].as_str().unwrap_or("unknown"),
             i.image,
             row["pod_codex"].as_str().unwrap_or("unavailable"),
             i.admin_port
@@ -342,7 +342,7 @@ fn install(paths: &Layout, opts: Install, json: bool) -> Result<()> {
         .and_then(|_| ready(paths, &i))
         .context("installation retained for diagnosis, run cavectl doctor")?;
     drop(reservations);
-    report(&i, json)
+    report(paths, &i, json)
 }
 
 // Copy the stopped instance's mutable data. Runtime caches, OAuth scratch
@@ -452,7 +452,7 @@ fn update(
             "selected image does not support mapped Pod ports"
         );
         if next.image_id == current.image_id && next.image == current.image {
-            return report(current, json);
+            return report(paths, current, json);
         }
     }
     let root = dir.join("backups");
@@ -541,7 +541,7 @@ fn update(
     for obsolete in saved.iter().rev().skip(1) {
         fs::remove_dir_all(obsolete)?;
     }
-    report(&next, json)
+    report(paths, &next, json)
 }
 
 fn doctor(paths: &Layout, json: bool) -> Result<()> {
@@ -654,22 +654,27 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
             if json {
                 println!(
                     "{}",
-                    serde_json::to_string(&all.iter().map(status).collect::<Result<Vec<_>>>()?)?
+                    serde_json::to_string(
+                        &all.iter()
+                            .map(|pod| status(&paths, pod))
+                            .collect::<Result<Vec<_>>>()?
+                    )?
                 );
             } else {
                 for i in &all {
-                    report(i, false)?;
+                    report(&paths, i, false)?;
                 }
             }
             Ok(())
         }
-        Action::Status { name } => report(&paths.read(&name)?, json),
+        Action::Status { name } => report(&paths, &paths.read(&name)?, json),
         Action::Network(request) => network::run(&paths, request, json),
         Action::Delete {
             name,
             confirm,
             fingerprint,
-        } => deletion::delete(&paths, &name, &confirm, &fingerprint, json),
+            remove_image,
+        } => deletion::delete(&paths, &name, &confirm, &fingerprint, remove_image, json),
         Action::Doctor => doctor(&paths, json),
         Action::Update { name, image, force } => {
             update(&paths, &paths.read(&name)?, image, false, force, json)
@@ -681,7 +686,12 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
                 refresh_proxy(&paths.dir(name))?;
             }
             verify_container(name, true)?;
-            let running = active(name)?;
+            let state = service::inspect(&paths, name)?;
+            let running = state == service::State::Active;
+            ensure!(
+                !matches!(state, service::State::Changing | service::State::Retrying),
+                "Pod service is changing state"
+            );
             if !matches!(cli.action, Action::Start { .. }) && running {
                 stop(&paths, &i, false)?;
             }
@@ -704,10 +714,13 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
                     ports.handoff();
                     Some(ports)
                 };
+                if state == service::State::Missing {
+                    service::recover_missing(&paths, &i)?;
+                }
                 system("start", name)?;
                 ready(&paths, &i)?;
             }
-            report(&i, json)
+            report(&paths, &i, json)
         }
         Action::Login { ref name }
         | Action::LoginCallback { ref name }

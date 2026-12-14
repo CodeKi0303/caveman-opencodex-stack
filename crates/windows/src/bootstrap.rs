@@ -6,9 +6,9 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const ARCHIVE: &str = "caveman-linux-x86_64.tar.gz";
 // Pin the Linux release that ships next to ControlRoom.exe.
-const SHA256: &str = "b58a3841328ba6350e80e867f2233884600df32165e213d5f8f5a0ec520bc31b";
-const CAVECTL_SHA256: &str = "8003aa0341a4c3a33a7a478cf10863bcce54a8a62dcdd8b9d22f97ce87079411";
-const ISSUER_SHA256: &str = "12903bad55f4f4db93ef97f8c770b46749093cb644637daeff7bd40406c779cb";
+const SHA256: &str = "058c618b660192e9c2f6e233788f5be06449b49175681f59e0cbc24709436c40";
+const CAVECTL_SHA256: &str = "e56cdb1b7bd6b60f7de7753202fd1d80f1d6b8fce925ad77f32822882aef65e7";
+const ISSUER_SHA256: &str = "ba8aba6f8093cf5e0039fa4b8ff467d070c478ad2f5d68cc44c952e6d952f157";
 const SCRIPT: &str = include_str!("bootstrap.sh");
 
 pub struct Readiness {
@@ -265,7 +265,12 @@ fn maintenance_command(
         !owner.is_empty() && admin::owner(owner),
         "Invalid SSH account"
     );
-    let words = command.split_ascii_whitespace().collect::<Vec<_>>();
+    let core = match command.strip_suffix(" --remove-image") {
+        Some(core) if action == admin::Action::Delete => core,
+        Some(_) => bail!("Invalid image cleanup option"),
+        None => command,
+    };
+    let words = core.split_ascii_whitespace().collect::<Vec<_>>();
     let value = match words.as_slice() {
         ["cavectl", "update", pod, "--image", image]
             if action == admin::Action::Update && *pod == expected =>
@@ -273,6 +278,7 @@ fn maintenance_command(
             *image
         }
         ["cavectl", "rollback", pod] if action == admin::Action::Rollback && *pod == expected => "",
+        ["cavectl", "status", pod] if action == admin::Action::Status && *pod == expected => "",
         [
             "cavectl",
             "delete",
@@ -287,7 +293,7 @@ fn maintenance_command(
         _ => bail!("Invalid maintenance operation"),
     };
     ensure!(
-        admin::command(action, expected, "", value, false).as_deref() == Some(command),
+        admin::command(action, expected, "", value, false).as_deref() == Some(core),
         "Invalid maintenance arguments"
     );
     let args = command
@@ -415,8 +421,31 @@ fn run(host: &str, owner: &str, mode: &str) -> Result<Readiness> {
     decode_inspection(stdout, owner)
 }
 
+pub(crate) fn registered_pods(host: &str, owner: &str) -> Result<Vec<ssh::Pod>> {
+    ensure!(
+        admin::destination(host) && !owner.is_empty() && admin::owner(owner),
+        "Invalid SSH account"
+    );
+    let remote = format!("{} list", script_command("maintenance", owner));
+    let reply = bundle(host, &remote, "cavectl list", admin::Action::List)?;
+    ssh::parse_pods(&reply)
+}
+
 pub fn inspect(host: &str, owner: &str) -> Result<Readiness> {
-    run(host, owner, "inspect")
+    let mut state = run(host, owner, "inspect")?;
+    // An older controller cannot always list a Pod for which systemd
+    // rejected the Quadlet. Inspect it with this ZIP without installing.
+    if state.ready
+        && state.legacy_control
+        && state
+            .pods
+            .as_ref()
+            .is_none_or(|items| items.iter().any(|p| !p.active))
+        && let Ok(items) = registered_pods(host, &state.owner)
+    {
+        state.pods = Some(items);
+    }
+    Ok(state)
 }
 
 pub fn install(host: &str, owner: &str) -> Result<Readiness> {
@@ -451,6 +480,28 @@ mod tests {
         let id = "af".repeat(32);
         let command = admin::command(Delete, "demo", "", &id, false).unwrap();
         for user in ["root", "owner"] {
+            let clean =
+                maintenance_command(user, &format!("{command} --remove-image"), Delete, "demo")?;
+            assert!(clean.ends_with(" --remove-image"));
+            for opt in [
+                " --remove-image --remove-image",
+                " --force",
+                " --remove-image;exit",
+                "  --remove-image",
+            ] {
+                assert!(
+                    maintenance_command(user, &format!("{command}{opt}"), Delete, "demo").is_err()
+                );
+            }
+            assert!(
+                maintenance_command(
+                    user,
+                    "cavectl rollback demo --remove-image",
+                    Rollback,
+                    "demo"
+                )
+                .is_err()
+            );
             let remote = maintenance_command(user, &command, Delete, "demo")?;
             assert!(remote.starts_with("exec bash -c '"));
             assert!(remote.ends_with(&format!(

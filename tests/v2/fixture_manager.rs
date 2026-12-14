@@ -31,7 +31,12 @@ fn main() {
     } else {
         home.join(".config/containers/systemd")
     };
-    let id = "1".repeat(64);
+    // First release with the mapped listener layout, archived test reference.
+    let id = if flag("alpha3") {
+        "483bcb62bd3e4feae766ba2df0de773bc0427e07ad060fa6f1daac5cb62382dc".to_owned()
+    } else {
+        "1".repeat(64)
+    };
     match Path::new(&exe).file_name().unwrap().to_str().unwrap() {
         "ufw" => {
             assert_eq!(a, ["status"]);
@@ -76,7 +81,12 @@ fn main() {
             let unit = a.last().unwrap();
             let base = unit.strip_suffix(".service").unwrap();
             let src = unit_dir.join(format!("{base}.container"));
-            let registered = src.is_file();
+            let incompatible = src.is_file()
+                && flag("podman49")
+                && fs::read_to_string(&src)
+                    .unwrap()
+                    .contains("\nHttpProxy=false\n");
+            let registered = src.is_file() && !incompatible;
             let active = state.join(format!("active-{base}"));
             let ctr = state.join(format!("container-{base}"));
             let running = active.exists();
@@ -90,7 +100,21 @@ fn main() {
                     }
                 }
                 "show" => {
-                    let run = if root { "/run" } else { "/run/user/1002" };
+                    if flag("no-manager") {
+                        exit(1)
+                    }
+                    if !registered {
+                        println!("LoadState=not-found\nActiveState=inactive\nSubState=dead");
+                        exit(4);
+                    }
+                    let uid = fs::metadata(&home)
+                        .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+                        .unwrap();
+                    let run = if root {
+                        "/run".to_string()
+                    } else {
+                        format!("/run/user/{uid}")
+                    };
                     println!("SourcePath={}", src.display());
                     if flag("shadow") {
                         println!("FragmentPath=/etc/systemd/system/{unit}")
@@ -101,6 +125,14 @@ fn main() {
                         "LoadState={}",
                         if registered { "loaded" } else { "not-found" }
                     );
+                    if flag("auto-restart") {
+                        println!("ActiveState=activating\nSubState=auto-restart");
+                        return;
+                    }
+                    if flag("failed") {
+                        println!("ActiveState=failed\nSubState=failed");
+                        return;
+                    }
                     println!(
                         "ActiveState={}",
                         if flag("transition") {
@@ -133,11 +165,19 @@ fn main() {
                     put(&active);
                     put(&ctr)
                 }
+                "reset-failed" => {
+                    call("reset-failed");
+                    fs::remove_file(state.join("failed")).unwrap()
+                }
                 "stop" => {
                     assert!(registered);
                     call(&format!("stop {base}"));
                     if flag("stop-fails") {
                         exit(1)
+                    }
+                    if flag("auto-restart") {
+                        fs::remove_file(state.join("auto-restart")).unwrap();
+                        return;
                     }
                     fs::remove_file(&active).unwrap();
                     if !flag("orphan") {
@@ -152,6 +192,38 @@ fn main() {
                 if flag("mapped") {
                     println!("mapped-v1");
                 }
+            }
+            ["image", "exists", value] if *value == id => {
+                if flag("missing-image") {
+                    exit(1);
+                }
+            }
+            ["image", "inspect", "--format", fmt, value]
+                if fmt.contains("RepoTags") && *value == id =>
+            {
+                if flag("metadata-error") {
+                    exit(1);
+                }
+                let other = if flag("extra-tag") {
+                    ",\"localhost/other:shared\""
+                } else {
+                    ""
+                };
+                println!("{id} [\"localhost/caveman-stack:v2.0.0-alpha.3\"{other}]");
+            }
+            ["ps", "--all", "--quiet", "--filter", filter]
+                if *filter == format!("ancestor={id}") =>
+            {
+                if flag("foreign-consumer") {
+                    println!("abcd1234");
+                }
+            }
+            ["image", "rm", "--no-prune", value] if *value == id => {
+                call("image exact id");
+                if flag("image-rm-error") {
+                    exit(2);
+                }
+                put(&state.join("missing-image"));
             }
             ["image", "inspect", ..] => println!("{id}"),
             ["exec", _, "cat", "/etc/resolv.conf"] => println!(
@@ -206,7 +278,12 @@ fn main() {
                     } else {
                         "exited"
                     };
-                    println!("{id} {label} {status}");
+                    let image = if flag("wrong-image") {
+                        "2".repeat(64)
+                    } else {
+                        id.clone()
+                    };
+                    println!("{id} {label} {status} {image}");
                 } else {
                     println!("{label}")
                 }
