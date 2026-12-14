@@ -1426,7 +1426,7 @@ pub fn run() {
     DPI.store(density, Ordering::Relaxed);
     let h = match window(
         CONTROL,
-        "Caveman Control Room",
+        concat!("Caveman Control Room  ·  v", env!("CARGO_PKG_VERSION")),
         Some(proc),
         Some((scale(layout::WIDTH), scale(layout::HEIGHT))),
     ) {
