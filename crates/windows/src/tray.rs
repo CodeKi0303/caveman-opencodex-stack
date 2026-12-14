@@ -50,11 +50,11 @@ struct Listener {
 }
 
 impl Listener {
-    async fn start(port: u16, cfg: BridgeConfig) -> Option<Self> {
-        let bridge = Bridge::new(cfg).ok()?;
+    async fn start(port: u16, cfg: BridgeConfig) -> Result<Self, Status> {
+        let bridge = Bridge::new(cfg).map_err(|_| Status::InvalidBridge)?;
         let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
             .await
-            .ok()?;
+            .map_err(|e| Status::bind_failure(&e))?;
         let (shutdown, stop) = oneshot::channel();
         let server = bridge.clone();
         let task = tokio::spawn(async move {
@@ -64,7 +64,7 @@ impl Listener {
                 })
                 .await
         });
-        Some(Self {
+        Ok(Self {
             port,
             bridge,
             shutdown,
@@ -100,7 +100,7 @@ fn same_profile(a: &Profile, b: &Profile) -> bool {
 fn assess(runtime: &Runtime, bridge: &Bridge, monitor: &mut Monitor, profile: &Profile) -> Status {
     let Ok(applied) = client::is_applied() else {
         monitor.clear();
-        return Status::LocalError;
+        return Status::SettingsUnavailable;
     };
     match runtime.block_on(bridge.probe()) {
         Ok(()) => monitor.online(applied),
@@ -132,7 +132,7 @@ fn supervise(hwnd: usize, commands: Receiver<Request>) {
         .enable_all()
         .build()
     else {
-        post(hwnd, Status::LocalError);
+        post(hwnd, Status::RuntimeFailed);
         return;
     };
     let mut listener: Option<Listener> = None;
@@ -157,6 +157,7 @@ fn supervise(hwnd: usize, commands: Receiver<Request>) {
         {
             draining.push(s.stop());
         }
+        let mut local_error = Status::InvalidBridge;
         if let Some(p) = &next
             && (reload
                 || changed
@@ -166,7 +167,10 @@ fn supervise(hwnd: usize, commands: Receiver<Request>) {
             post(hwnd, Status::Checking);
             match (config(p), listener.as_ref()) {
                 (Ok(cfg), Some(s)) if s.bridge.update(cfg.clone()).is_ok() => {}
-                (Ok(cfg), None) => listener = runtime.block_on(Listener::start(p.port, cfg)),
+                (Ok(cfg), None) => match runtime.block_on(Listener::start(p.port, cfg)) {
+                    Ok(server) => listener = Some(server),
+                    Err(reason) => local_error = reason,
+                },
                 _ => {
                     if let Some(s) = listener.take() {
                         draining.push(s.stop());
@@ -180,7 +184,7 @@ fn supervise(hwnd: usize, commands: Receiver<Request>) {
             (None, _) => Status::Unconfigured,
             _ => {
                 monitor.clear();
-                Status::LocalError
+                local_error
             }
         };
         if let Some(p) = &current
@@ -247,7 +251,8 @@ fn icon(hwnd: HWND, state: Status, operation: u32, notify: bool) {
     let color = match state {
         Online => 0xff16ac72u32,
         Retry | Warning | Ready => 0xfff4ae31,
-        Offline | Rejected | LocalError | RestoreFailed | Restored => 0xffd9414c,
+        Offline | Rejected | RestoreFailed | Restored => 0xffd9414c,
+        s if s.local_failure() => 0xffd9414c,
         _ => 0xff8796aa,
     };
     let mut pixels = [0u32; 16 * 16];
@@ -296,7 +301,8 @@ fn icon(hwnd: HWND, state: Status, operation: u32, notify: bool) {
                 "서버와 이 장치의 등록 정보를 확인하세요.",
                 "Verify the server and device registration.",
             ),
-            RestoreFailed | LocalError => describe(state),
+            RestoreFailed => describe(state),
+            s if s.local_failure() => describe(s),
             _ => "",
         };
         if !text.is_empty() {
@@ -370,7 +376,16 @@ fn menu(hwnd: HWND) {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
-        QUERY => return CURRENT.load(Ordering::Relaxed) as isize,
+        QUERY => {
+            let code = CURRENT.load(Ordering::Relaxed);
+            #[cfg(test)]
+            if std::env::var_os("CAVEMAN_FIXTURE_LEGACY").is_some()
+                && (code == Status::PortBusy as usize || code == Status::PortDenied as usize)
+            {
+                return Status::LocalError as isize;
+            }
+            return code as isize;
+        }
         STOP => {
             return COMMANDS
                 .get()
@@ -383,7 +398,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let _ = tx.try_send(Request::Reload);
             }
         }
+        #[cfg(not(test))]
         REFRESH => icon(hwnd, status(), NIM_MODIFY, true),
+        #[cfg(test)]
+        REFRESH => {}
         TRAY => match l as u32 {
             WM_LBUTTONUP | NIN_BALLOONUSERCLICK => open(hwnd),
             WM_RBUTTONUP => menu(hwnd),
@@ -399,6 +417,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         _ => return unsafe { DefWindowProcW(hwnd, msg, w, l) },
     }
     0
+}
+
+#[test]
+#[ignore = "hidden child for the loopback integration test"]
+fn isolated_loopback_worker() {
+    assert_eq!(
+        std::env::var("CAVEMAN_PORT_TEST").as_deref(),
+        Ok("isolated-only")
+    );
+    let hwnd = window(BRIDGE, "Caveman test", Some(proc), None).unwrap();
+    assert!(!hwnd.is_null());
+    let (tx, rx) = mpsc::sync_channel(8);
+    assert!(COMMANDS.set(tx).is_ok());
+    let handle = hwnd as usize;
+    let worker = std::thread::spawn(move || supervise(handle, rx));
+    dispatch(null_mut());
+    worker.join().unwrap();
 }
 
 fn stop() -> i32 {

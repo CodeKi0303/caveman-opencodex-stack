@@ -16,7 +16,10 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+#[cfg(not(test))]
 pub const BRIDGE: &str = "Caveman.Bridge.2";
+#[cfg(test)]
+pub const BRIDGE: &str = "Caveman.Bridge.IsolatedTests.2";
 pub const CONTROL: &str = "Caveman.ControlRoom.2";
 pub const QUERY: u32 = WM_APP + 1;
 pub const RELOAD: u32 = WM_APP + 2;
@@ -174,6 +177,17 @@ pub fn send(message: u32) -> Option<usize> {
     }
 }
 
+pub fn bridge_pid() -> Option<u32> {
+    let mut pid = 0;
+    unsafe {
+        let h = FindWindowW(wide(BRIDGE).as_ptr(), null());
+        if h.is_null() || GetWindowThreadProcessId(h, &mut pid) == 0 {
+            return None;
+        }
+    }
+    (pid != 0).then_some(pid)
+}
+
 pub fn status() -> Status {
     use Status::*;
     let code = send(QUERY).unwrap_or_default();
@@ -190,6 +204,12 @@ pub fn status() -> Status {
         Ready,
         Rejected,
         LocalError,
+        PortBusy,
+        PortDenied,
+        BindFailed,
+        InvalidBridge,
+        SettingsUnavailable,
+        RuntimeFailed,
     ]
     .into_iter()
     .find(|s| *s as usize == code)
@@ -217,7 +237,13 @@ pub fn describe(status: Status) -> &'static str {
         RestoreFailed => t("설정 복원 실패", "Restore failed"),
         Ready => t("서버 정상 · 적용 대기", "Ready to reconnect"),
         Rejected => t("장치 인증 확인 필요", "Check device credentials"),
-        LocalError => t("로컬 포트 또는 설정 오류", "Local port or settings error"),
+        LocalError => t("로컬 연결 오류", "Local bridge error"),
+        PortBusy => t("로컬 포트 사용 중", "Port in use"),
+        PortDenied => t("로컬 포트 차단", "Port denied"),
+        BindFailed => t("포트 열기 실패", "Bind failed"),
+        InvalidBridge => t("연결 정보 오류", "Profile error"),
+        SettingsUnavailable => t("설정 접근 오류", "Settings error"),
+        RuntimeFailed => t("브리지 시작 오류", "Bridge error"),
     }
 }
 

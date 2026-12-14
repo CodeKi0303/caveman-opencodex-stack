@@ -303,6 +303,15 @@ fn records() -> Result<Vec<Change>> {
 pub fn is_applied() -> Result<bool> {
     Ok(journal()?.try_exists()?)
 }
+/// Preserve the original app selection when a profile switch fails.
+pub fn managed_codex_only() -> Result<bool> {
+    let _guard = lock(&root()?)?;
+    if !is_applied()? {
+        return Ok(false);
+    }
+    let active = records()?;
+    Ok(!active.is_empty() && active.iter().all(|record| record.toml))
+}
 pub fn restore() -> Result<()> {
     let _guard = lock(&root()?)?;
     if !is_applied()? {
@@ -344,7 +353,10 @@ pub fn apply_codex(p: &Profile) -> Result<()> {
 fn install(p: &Profile, codex_only: bool) -> Result<()> {
     let dir = root()?;
     let _guard = lock(&dir)?;
-    ensure!(p.name == active()?, "Wrong profile");
+    ensure!(
+        same_connection(&load()?, p),
+        "Active profile changed before applying settings"
+    );
     if is_applied()? {
         // The write-ahead journal may outlive a crash between the two apps.
         // Never claim success in that case or silently overwrite newer edits.
@@ -439,15 +451,7 @@ pub(super) fn selected_model() -> Option<String> {
         .map(str::to_owned)
 }
 fn same(p: &Profile) -> Result<()> {
-    let live = load()?;
-    ensure!(
-        p.name == live.name
-            && p.key == live.key
-            && p.local_key == live.local_key
-            && p.port == live.port
-            && p.url == live.url,
-        "Active device changed"
-    );
+    ensure!(same_connection(p, &load()?), "Active device changed");
     Ok(())
 }
 pub(super) fn current_revision(p: &Profile) -> Result<Option<u64>> {

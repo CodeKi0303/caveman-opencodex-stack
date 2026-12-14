@@ -39,6 +39,7 @@ use zeroize::Zeroizing;
 mod lan;
 mod layout;
 mod live;
+mod local_bridge;
 mod pc;
 mod setup;
 #[cfg(test)]
@@ -310,13 +311,25 @@ fn primary_action(state: Status, applied: bool) -> (i32, &'static str, &'static 
                 "Automatic restore failed. Review local app changes first.",
             ),
         ),
-        LocalError => (
+        InvalidBridge => (
+            ADD_PROFILE,
+            t("연결 파일 가져오기", "Import profile"),
+            local_bridge::guidance(state, applied),
+        ),
+        RuntimeFailed | SettingsUnavailable | BindFailed => (
             RECONNECT,
-            t("다시 연결", "Reconnect"),
-            t(
-                "로컬 포트 사용 여부와 저장된 연결을 확인하세요.",
-                "Check the local port and the saved connection.",
-            ),
+            t("브리지 다시 연결", "Reconnect Bridge"),
+            local_bridge::guidance(state, applied),
+        ),
+        issue if issue.local_failure() && applied => (
+            RESTORE,
+            t("기존 설정 복원", "Restore settings"),
+            local_bridge::guidance(issue, true),
+        ),
+        issue if issue.local_failure() => (
+            TO_PERSONAL,
+            t("Codex 연결 설정", "Connect Codex"),
+            local_bridge::guidance(issue, false),
         ),
         Stopped | Unconfigured => (
             RECONNECT,
@@ -415,6 +428,8 @@ fn status_line(h: HWND) {
                 "‘내 연결’에서 연결 파일을 가져오세요.",
                 "Import a profile in Connection.",
             )
+        } else if state.local_failure() {
+            local_bridge::guidance(state, applied)
         } else if !ready {
             t(
                 "앱 관리에서 브리지와 서버 연결을 확인하세요.",
@@ -448,7 +463,9 @@ fn status_line(h: HWND) {
     set(
         h,
         APP_STATE,
-        if applied {
+        if state.local_failure() {
+            local_bridge::guidance(state, applied)
+        } else if applied {
             t(
                 "앱에 적용됨 · 복원하면 기존 앱 설정으로 돌아갑니다.",
                 "Applied. Restore to return to the original settings.",
@@ -707,41 +724,73 @@ fn finished(h: HWND) {
     }
 }
 fn apply_active(codex_only: bool) -> Result<String> {
-    let p = client::load()?;
+    let mut p = client::load().context(t(
+        "활성 프로필을 읽지 못했습니다. 저장된 연결과 Windows 자격 증명을 확인하세요.",
+        "Cannot read the active profile. Check saved connections and Windows credentials.",
+    ))?;
+    let original = p.port;
     reconnect()?;
-    let models = client::sync(&p).context(t("프로필이 저장되어 있습니다. 서버 실행 상태와 장치 권한을 확인하고 앱 관리에서 연결 설정 적용을 다시 시도하세요.","The profile is saved. Check server and device access, then retry Apply settings in Apps."))?;
-    for _ in 0..65 {
-        if matches!(status(), Status::Ready | Status::Online) {
-            if codex_only {
-                client::apply_codex(&p)?;
-            } else {
-                client::apply(&p)?;
-            }
-            reconnect()?;
-            return Ok(format!(
-                "{}  ·  {models} {}. {}",
-                p.name,
-                t("개 모델", "models"),
+    let models = client::sync(&p).context(t(
+        "모델 목록 동기화에 실패했습니다. 서버 연결과 장치 권한을 확인하세요.",
+        "Model sync failed. Check the server connection and this device's access.",
+    ))?;
+    local_bridge::wait(&mut p)?;
+    if codex_only {
+        if let Err(e) = client::apply_codex(&p) {
+            let reason = e.to_string();
+            let hint = if reason.contains("TOML")
+                || reason.contains("parse Codex settings")
+                || reason.contains("Expected a table")
+            {
                 t(
-                    "앱 관리에서 다시 열 앱을 선택하세요.",
-                    "Select apps to restart when ready."
+                    "Codex 설정 파일의 TOML 형식을 확인하세요. 기존 파일은 변경하지 않았습니다.",
+                    "Check the TOML syntax in Codex config.toml. The original file is unchanged.",
                 )
-            ));
+            } else if reason.contains("linked settings") {
+                t(
+                    "Codex 설정이 링크된 파일이어서 변경하지 않았습니다. 실제 설정 파일 위치를 확인하세요.",
+                    "Linked Codex settings were left unchanged. Check the config file location.",
+                )
+            } else if reason.contains("changed") || reason.contains("Restore") {
+                t(
+                    "설정이나 프로필이 변경됐습니다. 기존 연결을 확인한 뒤 다시 적용하세요.",
+                    "The profile or settings changed. Check the active connection before retrying.",
+                )
+            } else {
+                t(
+                    "Codex 설정을 적용하지 못했습니다. 설정 폴더 접근 권한과 파일 잠금을 확인하세요.",
+                    "Could not apply Codex settings. Check permissions and file locks.",
+                )
+            };
+            anyhow::bail!("127.0.0.1:{} · {hint}", p.port);
         }
-        std::thread::sleep(Duration::from_millis(200));
+    } else {
+        client::apply(&p)?;
     }
-    anyhow::bail!(
-        "{}",
-        t(
-            "브리지 연결 확인 실패. 포트와 장치 권한을 확인하세요.",
-            "Bridge unavailable. Check the local port and device access, then try Apply connection."
+    reconnect()?;
+    let port_note = if p.port == original {
+        format!("127.0.0.1:{}", p.port)
+    } else {
+        format!(
+            "{} {original} → {}",
+            t("로컬 포트 자동 변경", "Local port changed"),
+            p.port
         )
-    )
+    };
+    Ok(format!(
+        "{}  ·  {models} {}  ·  {port_note}\r\n{}",
+        p.name,
+        t("개 모델", "models"),
+        t(
+            "앱 관리에서 다시 열 앱을 선택하세요.",
+            "Select apps to restart when ready."
+        )
+    ))
 }
 
 fn switch(codex_only: bool, operation: impl FnOnce() -> Result<client::Profile>) -> Result<String> {
     let previous = if client::is_applied()? {
-        Some(client::load()?)
+        Some((client::load()?, client::managed_codex_only()?))
     } else {
         None
     };
@@ -749,11 +798,19 @@ fn switch(codex_only: bool, operation: impl FnOnce() -> Result<client::Profile>)
     // Each profile has its own catalog. A failed switch can reuse the old one even offline.
     let outcome = operation().and_then(|_| apply_active(codex_only));
     if outcome.is_err()
-        && let Some(p) = previous
+        && let Some((p, was_codex_only)) = previous
     {
         client::restore()?;
-        client::activate(&p.name)?;
-        client::apply(&p)?;
+        let live = client::activate(&p.name)?;
+        ensure!(
+            live.key == p.key && live.local_key == p.local_key && live.url == p.url,
+            "Active device changed"
+        );
+        if was_codex_only {
+            client::apply_codex(&live)?;
+        } else {
+            client::apply(&live)?;
+        }
         reconnect()?;
     }
     outcome
@@ -1088,6 +1145,27 @@ fn action(h: HWND, id: i32) -> Result<()> {
                         Ok(message) => Ok((message, Next::Home)),
                         Err(e) => {
                             let reason = e.to_string();
+                            if imported && codex_only {
+                                let state = status();
+                                let detail = if state.local_failure() {
+                                    local_bridge::guidance(
+                                        state,
+                                        client::is_applied().unwrap_or(true),
+                                    )
+                                } else if reason.starts_with("127.0.0.1:") {
+                                    reason.as_str()
+                                } else {
+                                    t(
+                                        "서버 연결과 장치 권한을 확인하고 OpenCodex에서 다시 시도하세요.",
+                                        "Check the server and device permissions, then retry in OpenCodex.",
+                                    )
+                                };
+                                anyhow::bail!(
+                                    "{} {}",
+                                    t("프로필은 저장됐습니다.", "Profile saved."),
+                                    detail
+                                );
+                            }
                             if imported {
                                 anyhow::bail!(
                                     "{}",

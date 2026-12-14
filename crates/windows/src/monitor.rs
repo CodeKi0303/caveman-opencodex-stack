@@ -14,7 +14,38 @@ pub enum Status {
     RestoreFailed,
     Ready,
     Rejected,
+    // Existing numeric values are the bridge/control-room IPC protocol.
     LocalError,
+    PortBusy,
+    PortDenied,
+    BindFailed,
+    InvalidBridge,
+    SettingsUnavailable,
+    RuntimeFailed,
+}
+
+impl Status {
+    pub fn bind_failure(error: &std::io::Error) -> Self {
+        use std::io::ErrorKind;
+        match error.kind() {
+            ErrorKind::AddrInUse => Self::PortBusy,
+            ErrorKind::PermissionDenied => Self::PortDenied,
+            _ => Self::BindFailed,
+        }
+    }
+
+    pub fn local_failure(self) -> bool {
+        matches!(
+            self,
+            Self::LocalError
+                | Self::PortBusy
+                | Self::PortDenied
+                | Self::BindFailed
+                | Self::InvalidBridge
+                | Self::SettingsUnavailable
+                | Self::RuntimeFailed
+        )
+    }
 }
 
 #[derive(Default)]
@@ -72,6 +103,24 @@ pub fn probe_interval(status: Status) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bridge_protocol_keeps_legacy_codes_and_classifies_only_bind_errors() {
+        use std::io::ErrorKind;
+        assert_eq!(Status::LocalError as usize, 11);
+        assert_eq!(
+            Status::bind_failure(&ErrorKind::AddrInUse.into()),
+            Status::PortBusy
+        );
+        assert_eq!(
+            Status::bind_failure(&ErrorKind::PermissionDenied.into()),
+            Status::PortDenied
+        );
+        assert_eq!(
+            Status::bind_failure(&ErrorKind::Other.into()),
+            Status::BindFailed
+        );
+        assert!(!Status::Rejected.local_failure() && !Status::Ready.local_failure());
+    }
     #[test]
     fn restore_only_after_a_continuous_minute() {
         let mut monitor = Monitor::default();

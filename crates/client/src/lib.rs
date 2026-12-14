@@ -23,7 +23,7 @@ pub mod remote_pc;
 mod settings;
 mod storage;
 pub use personal::{authorize_browser, follow_models, poll_models, portal_url};
-pub use settings::{apply, apply_codex, is_applied, restore};
+pub use settings::{apply, apply_codex, is_applied, managed_codex_only, restore};
 const HEADER: &[u8; 8] = b"CAVEV2\x01\x00";
 const MAX_FILE: u64 = 128 * 1024;
 
@@ -247,17 +247,31 @@ fn profile(name: &str) -> Result<Profile> {
     p.validate()?;
     Ok(p)
 }
-fn save(p: &Profile) -> Result<()> {
+fn save_metadata(p: &Profile) -> Result<()> {
     p.validate()?;
     let mut public = p.clone();
     public.key.clear();
     public.admin_key = None;
     let target = profile_dir()?.join(format!("{}.json", p.name));
+    atomic(&target, &serde_json::to_vec_pretty(&public)?)
+}
+fn save(p: &Profile) -> Result<()> {
+    p.validate()?;
     storage::save(
         &p.name,
         &(p.key.clone(), p.local_key.clone(), p.admin_key.clone()),
     )?;
-    atomic(&target, &serde_json::to_vec_pretty(&public)?)
+    save_metadata(p)
+}
+
+fn same_connection(a: &Profile, b: &Profile) -> bool {
+    a.name == b.name
+        && a.url == b.url
+        && a.port == b.port
+        && a.key == b.key
+        && a.local_key == b.local_key
+        && a.mode == b.mode
+        && a.ca_pem == b.ca_pem
 }
 pub fn load() -> Result<Profile> {
     profile(&active()?)
@@ -337,11 +351,23 @@ pub fn set_compression(on: bool) -> Result<()> {
     save(&p)
 }
 pub fn set_port(port: u16) -> Result<()> {
+    set_port_for(&load()?, port).map(|_| ())
+}
+
+/// Commit only a port change for the profile the user actually selected.
+/// Never rewrite the credentials, switch a different profile, or redirect
+/// apps whose settings have already been applied.
+pub fn set_port_for(expected: &Profile, port: u16) -> Result<Profile> {
     let _guard = lock(&root()?)?;
     ensure!(!is_applied()?, "Restore before port change");
-    let mut p = load()?;
-    p.port = port;
-    save(&p)
+    let mut live = load()?;
+    ensure!(
+        same_connection(&live, expected),
+        "Profile changed before port selection"
+    );
+    live.port = port;
+    save_metadata(&live)?;
+    Ok(live)
 }
 fn devices(dir: &Path) -> Result<Value> {
     let p = dir.join("secrets/devices.json");
