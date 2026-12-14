@@ -162,6 +162,49 @@ fn dry_run_and_port_policy() {
     let busy = listener.local_addr().unwrap().port().to_string();
     let valid = s.ok(&["install", "alpha", "--bind", "127.0.0.1", "--dry-run"]);
     assert_eq!(valid["dry_run"], true);
+    assert!(valid["admin_port"].is_null());
+    let fallback = s.ok(&[
+        "install",
+        "alpha",
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        &busy,
+        "--admin-port",
+        &busy,
+        "--allow-port-fallback",
+        "--dry-run",
+    ]);
+    let gateway = fallback["port"].as_u64().unwrap();
+    let admin = fallback["admin_port"].as_u64().unwrap();
+    assert_ne!(gateway, admin);
+    assert!((18787..19787).contains(&gateway) && (18801..19801).contains(&admin));
+    assert_ne!(gateway.to_string(), busy);
+    assert_ne!(admin.to_string(), busy);
+    let auto = s.ok(&[
+        "install",
+        "alpha",
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        "auto",
+        "--admin-port",
+        "auto",
+        "--dry-run",
+    ]);
+    assert_ne!(auto["port"], auto["admin_port"]);
+    s.output(
+        &[
+            "install",
+            "alpha",
+            "--bind",
+            "127.0.0.1",
+            "--admin-port",
+            &busy,
+            "--dry-run",
+        ],
+        false,
+    );
     assert!(valid["port"].as_u64().unwrap() >= 18787);
     for args in [
         vec!["install", "alpha", "--bind", "0.0.0.0", "--dry-run"],

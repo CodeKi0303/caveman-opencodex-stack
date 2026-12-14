@@ -165,6 +165,17 @@ fn pull(image: &str) -> Result<String> {
     Ok(pinned)
 }
 
+fn mapped_listeners(image_id: &str) -> Result<bool> {
+    let capability = checked(tool("podman").args([
+        "image",
+        "inspect",
+        "--format",
+        r#"{{ if .Config.Labels }}{{ index .Config.Labels "io.caveman.port-layout" }}{{ end }}"#,
+        image_id,
+    ]))?;
+    Ok(capability == "mapped-v1")
+}
+
 fn health(paths: &Layout, i: &Instance) -> Result<Value> {
     let cert = paths.dir(&i.name).join("certs/server.crt");
     let url = format!("https://{}:{}/healthz", i.bind, i.port);
@@ -268,7 +279,7 @@ fn report(i: &Instance, json: bool) -> Result<()> {
         println!("{row}");
     } else {
         println!(
-            "{}  https://{}:{}  {}  {}  Pod Codex {}",
+            "{}  https://{}:{}  {}  {}  Pod Codex {}{}",
             i.name,
             i.bind,
             i.port,
@@ -278,16 +289,21 @@ fn report(i: &Instance, json: bool) -> Result<()> {
                 "stopped"
             },
             i.image,
-            row["pod_codex"].as_str().unwrap_or("unavailable")
+            row["pod_codex"].as_str().unwrap_or("unavailable"),
+            i.admin_port
+                .map(|p| format!("  Admin https://{}:{p}", i.bind))
+                .unwrap_or_default()
         );
     }
     Ok(())
 }
 
 fn install(paths: &Layout, opts: Install, json: bool) -> Result<()> {
-    let (mut i, listeners) = paths.plan(&opts)?;
+    let (mut i, mut reservations) = paths.plan(&opts)?;
     if opts.dry_run {
         let mut plan = serde_json::to_value(&i)?;
+        // Never inspect or pull an image during a dry run; only its final host ports are known.
+        plan.as_object_mut().unwrap().remove("mapped_ports");
         plan["dry_run"] = json!(true);
         plan["active"] = json!(false);
         plan["unit"] = json!(paths.unit(&i.name));
@@ -296,6 +312,7 @@ fn install(paths: &Layout, opts: Install, json: bool) -> Result<()> {
     }
     ensure_unclaimed(&i.name)?;
     i.image_id = pull(&i.image)?;
+    i.mapped_ports = mapped_listeners(&i.image_id)?;
     let dir = paths.dir(&i.name);
     let unit = paths.unit(&i.name);
     DirBuilder::new()
@@ -320,9 +337,11 @@ fn install(paths: &Layout, opts: Install, json: bool) -> Result<()> {
         return Err(err);
     }
     reload()?;
-    drop(listeners);
-    system("start", &i.name)?;
-    ready(paths, &i).context("installation retained for diagnosis, run cavectl doctor")?;
+    reservations.handoff();
+    system("start", &i.name)
+        .and_then(|_| ready(paths, &i))
+        .context("installation retained for diagnosis, run cavectl doctor")?;
+    drop(reservations);
     report(&i, json)
 }
 
@@ -428,6 +447,10 @@ fn update(
             next.image = image;
         }
         next.image_id = pull(&next.image)?;
+        ensure!(
+            !current.mapped_ports || mapped_listeners(&next.image_id)?,
+            "selected image does not support mapped Pod ports"
+        );
         if next.image_id == current.image_id && next.image == current.image {
             return report(current, json);
         }
@@ -619,6 +642,8 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
     paths.check_owner()?;
     let _lock = if readonly || plan {
         None
+    } else if matches!(&cli.action, Action::Install(_)) {
+        Some(paths.install_lock()?)
     } else {
         Some(paths.lock()?)
     };
@@ -656,10 +681,29 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
                 refresh_proxy(&paths.dir(name))?;
             }
             verify_container(name, true)?;
-            if !matches!(cli.action, Action::Start { .. }) && active(name)? {
+            let running = active(name)?;
+            if !matches!(cli.action, Action::Start { .. }) && running {
                 stop(&paths, &i, false)?;
             }
             if !matches!(cli.action, Action::Stop { .. }) {
+                // A registered endpoint is part of device credentials. Never
+                // move it silently when another service has taken the port.
+                let _reservation = if running {
+                    None
+                } else {
+                    use crate::ports::{Request::Number, select};
+                    let mut ports = select(
+                        i.bind,
+                        Default::default(),
+                        Number(i.port),
+                        i.admin_port.map(Number),
+                        false,
+                    )
+                    .context("registered Pod port check failed")?
+                    .reservations;
+                    ports.handoff();
+                    Some(ports)
+                };
                 system("start", name)?;
                 ready(&paths, &i)?;
             }

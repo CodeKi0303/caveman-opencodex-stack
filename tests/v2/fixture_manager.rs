@@ -46,7 +46,11 @@ fn main() {
         }
         "journalctl" => {
             if !flag("no-log") {
-                for dport in [8080, 8443] {
+                for dport in if flag("mapped") {
+                    [18787, 21000]
+                } else {
+                    [8080, 8443]
+                } {
                     println!(
                         "[UFW BLOCK] IN=lan0 OUT=podman0 SRC=192.168.70.153 DST=10.88.20.8 PROTO=TCP DPT={dport}"
                     );
@@ -116,6 +120,16 @@ fn main() {
                 "start" => {
                     assert!(registered);
                     call(&format!("start {base}"));
+                    if flag("hold-start") {
+                        put(&state.join("handoff"));
+                        for _ in 0..600 {
+                            if !flag("hold-start") {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(25));
+                        }
+                        assert!(!flag("hold-start"));
+                    }
                     put(&active);
                     put(&ctr)
                 }
@@ -134,6 +148,11 @@ fn main() {
             }
         }
         "podman" => match a.as_slice() {
+            ["image", "inspect", "--format", fmt, _] if fmt.contains("io.caveman.port-layout") => {
+                if flag("mapped") {
+                    println!("mapped-v1");
+                }
+            }
             ["image", "inspect", ..] => println!("{id}"),
             ["exec", _, "cat", "/etc/resolv.conf"] => println!(
                 "nameserver {}",

@@ -1,4 +1,4 @@
-use crate::{checked, tool};
+use crate::{checked, ports, tool};
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use std::{
     fmt::{self, Display},
     fs::{self, DirBuilder, File, OpenOptions},
     io::{Read, Write},
-    net::{Ipv4Addr, TcpListener},
+    net::Ipv4Addr,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     str::FromStr,
@@ -60,10 +60,13 @@ pub struct Install {
     pub bind: Ipv4Addr,
     /// Defaults to the first available port from 18787.
     #[arg(long)]
-    pub port: Option<u16>,
-    /// Optional authenticated OpenCodex HTTPS UI on the same LAN address.
+    pub port: Option<ports::Request>,
+    /// Authenticated OpenCodex UI. Omit to disable, or use auto or a number.
     #[arg(long)]
-    pub admin_port: Option<u16>,
+    pub admin_port: Option<ports::Request>,
+    /// If a requested number is busy, use a free port instead. Only at installation.
+    #[arg(long)]
+    pub allow_port_fallback: bool,
     #[arg(long, default_value = DEFAULT_IMAGE)]
     pub image: String,
     #[arg(long, default_value = "server", value_parser = ["server", "forward"])]
@@ -90,6 +93,9 @@ pub struct Instance {
     pub bind: Ipv4Addr,
     pub port: u16,
     pub admin_port: Option<u16>,
+    /// Absent in older installations. Their Quadlet and firewall must stay byte-compatible.
+    #[serde(default)]
+    pub mapped_ports: bool,
     pub image: String,
     pub image_id: String,
     pub auth: String,
@@ -225,6 +231,25 @@ impl Layout {
         Ok(lock)
     }
 
+    pub fn install_lock(&self) -> Result<File> {
+        use std::{
+            fs::TryLockError,
+            time::{Duration, Instant},
+        };
+        private_dir(&self.instances)?;
+        let lock = File::open(&self.instances)?;
+        let start = Instant::now();
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(lock),
+                Err(TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(120) => {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                Err(e) => return Err(e).context("another cavectl operation is in progress"),
+            }
+        }
+    }
+
     pub fn read(&self, name: &Name) -> Result<Instance> {
         let dir = self.dir(name);
         private(&dir, true)?;
@@ -272,12 +297,13 @@ impl Layout {
             ip: i.bind,
             port: i.port,
             admin_port: i.admin_port,
+            mapped_ports: i.mapped_ports,
             auth: &i.auth,
         }
         .render()
     }
 
-    pub fn plan(&self, opts: &Install) -> Result<(Instance, Vec<TcpListener>)> {
+    pub fn plan(&self, opts: &Install) -> Result<(Instance, ports::Reservations)> {
         ensure!(
             opts.bind.is_private() || opts.bind.is_loopback(),
             "bind must be a private LAN or loopback IPv4 address"
@@ -294,48 +320,31 @@ impl Layout {
         );
         let current = self.all()?;
         ensure!(current.len() < 5, "maximum of five instances per user");
-        let mut used: HashSet<_> = current
+        let used = current
             .iter()
             .flat_map(|i| [Some(i.port), i.admin_port])
             .flatten()
             .collect();
-        let mut sockets = vec![];
-        let mut reserve = |port| -> Result<()> {
-            ensure!(
-                port >= 1024 && used.insert(port),
-                "port {port} is privileged or assigned"
-            );
-            sockets.push(
-                TcpListener::bind((opts.bind, port))
-                    .with_context(|| format!("cannot bind {}:{port}", opts.bind))?,
-            );
-            Ok(())
-        };
-        if let Some(p) = opts.admin_port {
-            reserve(p)?;
-        }
-        if let Some(p) = opts.port {
-            reserve(p)?;
-        } else {
-            let listener = (18787..=19786)
-                .filter(|p| !used.contains(p))
-                .find_map(|p| TcpListener::bind((opts.bind, p)).ok())
-                .context("no available port on this LAN address")?;
-            sockets.push(listener);
-        }
-        let port = sockets.last().unwrap().local_addr()?.port();
+        let plan = ports::select(
+            opts.bind,
+            used,
+            opts.port.unwrap_or(ports::Request::Auto),
+            opts.admin_port,
+            opts.allow_port_fallback,
+        )?;
         Ok((
             Instance {
                 name: opts.name.clone(),
                 bind: opts.bind,
-                port,
-                admin_port: opts.admin_port,
+                port: plan.gateway,
+                admin_port: plan.admin,
+                mapped_ports: false,
                 image: opts.image.clone(),
                 image_id: String::new(),
                 auth: opts.auth.clone(),
                 fingerprint_sha256: String::new(),
             },
-            sockets,
+            plan.reservations,
         ))
     }
 }
@@ -383,6 +392,10 @@ pub fn validate_image(image: &str) -> Result<()> {
 }
 
 impl Instance {
+    pub fn listeners(&self) -> (u16, Option<u16>) {
+        crate::quadlet::listeners(self.mapped_ports, self.port, self.admin_port)
+    }
+
     pub fn load(file: &Path, name: &Name) -> Result<Self> {
         private(file, false)?;
         let i: Self = serde_json::from_slice(&fs::read(file)?)?;
@@ -642,6 +655,7 @@ mod tests {
             bind: Ipv4Addr::LOCALHOST,
             port: 18787,
             admin_port: Some(18801),
+            mapped_ports: false,
             image: "localhost/caveman:test".into(),
             image_id: format!("sha256:{}", "a".repeat(64)),
             auth: "server".into(),

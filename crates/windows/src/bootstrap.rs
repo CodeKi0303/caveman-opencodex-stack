@@ -6,15 +6,16 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const ARCHIVE: &str = "caveman-linux-x86_64.tar.gz";
 // Pin the Linux release that ships next to ControlRoom.exe.
-const SHA256: &str = "17e653ce484530bed06a7915d6698c3c741e5f5797f29e1181f0dc7637a8bee7";
-const CAVECTL_SHA256: &str = "b8871913b35303251e1c3a8452103b9ae10d15923f51103dcb865dfd314ac0c8";
-const ISSUER_SHA256: &str = "7bc262041a301ccc57e5e2abd8ceebb77bb2ed12fe62b7f5c4100b5d47abd191";
+const SHA256: &str = "b58a3841328ba6350e80e867f2233884600df32165e213d5f8f5a0ec520bc31b";
+const CAVECTL_SHA256: &str = "8003aa0341a4c3a33a7a478cf10863bcce54a8a62dcdd8b9d22f97ce87079411";
+const ISSUER_SHA256: &str = "12903bad55f4f4db93ef97f8c770b46749093cb644637daeff7bd40406c779cb";
 const SCRIPT: &str = include_str!("bootstrap.sh");
 
 pub struct Readiness {
     pub supported: bool,
     pub ready: bool,
     pub legacy_issuer: bool,
+    pub legacy_control: bool,
     pub home: String,
     pub owner: String,
     pub summary: String,
@@ -68,6 +69,10 @@ fn problem(code: &str) -> &'static str {
         "session" => t(
             "사용자 systemd와 D-Bus 세션을 시작한 뒤 다시 확인하세요.",
             "Start the owner's systemd user manager and D-Bus session and check again.",
+        ),
+        "controller" => t(
+            "이 계정의 관리 도구를 갱신할 수 없습니다. 설치 기록과 cavectl 소유자, 기존 Pod 목록을 확인하세요. 새 Pod를 만들지 않았습니다.",
+            "Could not update cavectl. Check the installation receipt, owner and existing Pod list. No new Pod was created.",
         ),
         "issuer" => t(
             "발급 도구를 업데이트하지 못했습니다. SSH 계정과 기존 설치 기록, 저장 공간을 확인하고 다시 접속하세요.",
@@ -177,6 +182,7 @@ fn decode(line: &str) -> Result<Readiness> {
         supported: true,
         ready,
         legacy_issuer: false,
+        legacy_control: false,
         home: home.to_owned(),
         owner: owner.to_owned(),
         summary: format!("{distro} {version} x86-64 · {owner} · {detail}"),
@@ -198,6 +204,7 @@ fn decode_inspection(stdout: &str, owner: &str) -> Result<Readiness> {
         "{}",
         problem("wrong_owner")
     );
+    report.legacy_control = stdout.lines().any(|s| s == "CAVE2_CONTROL|legacy");
     report.legacy_issuer = stdout.lines().any(|s| s == "CAVE2_ISSUER|legacy");
     report.lan = stdout
         .lines()
@@ -395,6 +402,7 @@ fn run(host: &str, owner: &str, mode: &str) -> Result<Readiness> {
                 supported: false,
                 ready: false,
                 legacy_issuer: false,
+                legacy_control: false,
                 home: String::new(),
                 owner: owner.into(),
                 summary: detail.into(),
@@ -414,6 +422,17 @@ pub fn inspect(host: &str, owner: &str) -> Result<Readiness> {
 pub fn install(host: &str, owner: &str) -> Result<Readiness> {
     ensure!(!owner.is_empty(), "{}", problem("wrong_owner"));
     run(host, owner, "install")
+}
+
+pub fn update_controller(host: &str, owner: &str) -> Result<()> {
+    ensure!(!owner.is_empty(), "{}", problem("wrong_owner"));
+    let state = run(host, owner, "controller")?;
+    ensure!(
+        state.ready && !state.legacy_control && state.pods.is_some(),
+        "{}",
+        problem("controller")
+    );
+    Ok(())
 }
 
 pub fn update_issuer(host: &str, owner: &str) -> Result<Readiness> {
@@ -480,7 +499,9 @@ mod tests {
         let host = "CAVE2_HOST|root|ubuntu|24.04||/root";
         let decode = |tail: &str| decode_inspection(&format!("{host}\n{tail}"), "root");
         let empty = decode("CAVE2_LAN|192.168.1.5\nCAVE2_PODS|[]")?;
-        assert!(!empty.legacy_issuer);
+        assert!(!empty.legacy_issuer && !empty.legacy_control);
+        let older = decode("CAVE2_CONTROL|legacy\nCAVE2_PODS|[]")?;
+        assert!(older.legacy_control && !older.legacy_issuer && older.ready);
         let previous = decode("CAVE2_ISSUER|legacy\nCAVE2_PODS|[]")?;
         assert!(previous.legacy_issuer && previous.ready && previous.pods.is_some());
         assert_eq!(empty.lan, Some("192.168.1.5".parse()?));

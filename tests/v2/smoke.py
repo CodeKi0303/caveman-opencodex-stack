@@ -69,15 +69,21 @@ def run(home, fixture, catalog=None, full=False):
         upstream = upstream.replace("req.headers.has('authorization')", "req.headers.get('authorization') !== 'Bearer synthetic-dummy'")
         (home/'external.ts').write_text(upstream)
         extra = ['-v', f'{home}/external.ts:/tmp/external.ts:ro,Z']
+    # Also cover an existing unit without GATEWAY_BIND, followed by the
+    # mapped listeners used for a newly installed Pod with admin port 10100.
+    gateway_target, admin_target = (18787, 21000) if full or fixture else (8080, 8443)
+    if full or fixture:
+        extra.extend(['-e', f'GATEWAY_BIND=0.0.0.0:{gateway_target}'])
     container = call('podman', 'run', '--detach', '--pull=never', '--cap-drop=all',
                      '--security-opt=no-new-privileges', '--network=slirp4netns:port_handler=slirp4netns',
-                     '-e', 'ADMIN_BIND=0.0.0.0:8443', '-p', '127.0.0.1::8080', '-p', '127.0.0.1::8443',
+                     '-e', f'ADMIN_BIND=0.0.0.0:{admin_target}', '-p', f'127.0.0.1::{gateway_target}',
+                     '-p', f'127.0.0.1::{admin_target}',
                      '-v', f'{state}:/state:Z', '-v', f'{secure}:/run/secrets:ro,Z',
                      '-v', f'{certs}:/certs:ro,Z', *extra, IMAGE)
     try:
         def port(n):
             return int(call('podman', 'port', container, str(n)).rsplit(':', 1)[1])
-        api_port, admin_port = port(8080), port(8443)
+        api_port, admin_port = port(gateway_target), port(admin_target)
 
         def request(path, body=None, expected=200, headers=None, management=False, local=None):
             c = (http.client.HTTPConnection('127.0.0.1', local, timeout=8) if local else

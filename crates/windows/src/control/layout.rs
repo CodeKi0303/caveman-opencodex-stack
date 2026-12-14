@@ -716,17 +716,34 @@ impl Form {
         );
 
         self.page = NEW_POD;
-        self.label(425, LEFT, 135, 278, t("새 Pod 이름", "New Pod name"));
-        self.label(426, 534, 135, 198, t("서버 LAN IP", "Server LAN IP"));
-        self.label(427, 749, 135, 131, t("관리 포트", "Admin port"));
-        self.edit(POD_NAME, LEFT, 165, 286, t("예: lab", "Example: lab"));
-        self.edit(BIND, 534, 165, 199, "192.168.1.10");
-        self.edit(ADMIN_PORT, 749, 165, 131, t("선택 사항", "Optional"));
-        self.label(428, LEFT, 230, FULL, t("서버 이미지", "Server image"));
+        self.label(425, LEFT, 132, 300, t("새 Pod 이름", "New Pod name"));
+        self.label(426, 560, 132, 320, t("서버 LAN IP", "Server LAN IP"));
+        self.edit(POD_NAME, LEFT, 158, 310, t("예: lab", "Example: lab"));
+        self.edit(BIND, 560, 158, 320, "192.168.1.10");
+        self.label(
+            GATEWAY_LABEL,
+            LEFT,
+            202,
+            152,
+            t("일반 포트", "Gateway port"),
+        );
+        self.edit(GATEWAY_PORT, LEFT, 228, 142, t("자동 선택", "Automatic"));
+        self.label(427, 390, 202, 145, t("관리 포트", "Admin port"));
+        self.edit(ADMIN_PORT, 390, 228, 142, t("사용 안 함", "Disabled"));
+        self.button(AUTO_ADMIN, 542, 225, 135, t("관리 자동", "Auto admin"));
+        self.check(
+            PORT_FALLBACK,
+            693,
+            230,
+            187,
+            t("충돌 시 자동 변경", "Switch if busy"),
+        );
+        check(self.h, PORT_FALLBACK, true);
+        self.label(428, LEFT, 272, FULL, t("서버 이미지", "Server image"));
         self.edit(
             INSTALL_IMAGE,
             LEFT,
-            260,
+            298,
             FULL,
             t(
                 "비워 두면 ZIP에 포함된 서버 이미지를 사용합니다",
@@ -736,14 +753,14 @@ impl Form {
         self.check(
             FORWARD,
             LEFT,
-            315,
+            343,
             FULL,
             t(
                 "이 서버로 앱 계정 인증 전달",
                 "Forward app credentials to this server",
             ),
         );
-        self.body(429,359,t("기본값은 서버 계정 인증입니다. 관리 페이지가 필요할 때만 별도 포트를 지정하세요.","The default uses server-side accounts. Enter a port only if you need the admin page."));
+        self.body(429,377,t("관리 화면이 필요하면 ‘관리 자동’을 누르거나 번호를 입력하세요. 관리 포트를 비우면 관리 화면은 열리지 않습니다.","Choose Auto admin or enter a number for the dashboard. Leave Admin port blank to keep it off."));
         self.button(BACK_NEW, LEFT, 429, 175, t("서버 목록", "Back to Pods"));
         self.button(
             REFRESH_NEW,

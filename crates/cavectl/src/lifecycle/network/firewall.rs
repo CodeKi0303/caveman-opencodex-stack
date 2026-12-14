@@ -79,10 +79,14 @@ impl Route {
                 && self.inbound != self.outbound,
             "unsafe network path"
         );
+        let (api, ui) = pod.listeners();
         let (public, internal) = if admin {
-            (pod.admin_port.context("no admin port")?, 8443)
+            (
+                pod.admin_port.context("no admin port")?,
+                ui.context("no admin listener")?,
+            )
         } else {
-            (pod.port, 8080)
+            (pod.port, api)
         };
         ensure!(public >= 1024, "invalid Pod port");
         let tag = format!("{}{public}", identity(pod));
@@ -100,19 +104,48 @@ impl Route {
 fn port_maps(nat: &str, host: Ipv4Addr, port: u16, inner: Ipv4Addr, target: u16) -> bool {
     let ip = host.to_string();
     let to = format!("{inner}:{target}");
+    let same_port = inner.to_string();
     let public = port.to_string();
     nat.lines().any(|l| {
         let a = l.split_ascii_whitespace().collect::<Vec<_>>();
         let contains = |part: &[&str]| a.windows(part.len()).any(|words| words == part);
+        // A port-preserving DNAT can omit the destination port. Accept
+        // that form only if the original port is the exact listener.
+        let translated =
+            |p: &str| contains(&["dnat", "ip", "to", p]) || contains(&["dnat", "to", p]);
         (contains(&["ip", "daddr", &ip])
             && contains(&["tcp", "dport", &public])
-            && (contains(&["dnat", "ip", "to", &to]) || contains(&["dnat", "to", &to])))
+            && (translated(&to) || (port == target && translated(&same_port))))
             || (contains(&["-d", &format!("{ip}/32")])
                 && contains(&["-p", "tcp"])
                 && contains(&["--dport", &public])
                 && contains(&["-j", "DNAT"])
-                && contains(&["--to-destination", &to]))
+                && (contains(&["--to-destination", &to])
+                    || (port == target && contains(&["--to-destination", &same_port]))))
     })
+}
+
+#[test]
+fn exact_mapping_requires_the_original_address_and_port() {
+    let host = Ipv4Addr::new(192, 168, 1, 25);
+    let inner = Ipv4Addr::new(10, 88, 0, 22);
+    for prefix in [
+        "ip daddr 192.168.1.25 tcp dport 18787 dnat ip to ",
+        "-d 192.168.1.25/32 -p tcp --dport 18787 -j DNAT --to-destination ",
+    ] {
+        for (dest, ok) in [
+            ("10.88.0.22", true),
+            ("10.88.0.22:18787", true),
+            ("10.88.0.23", false),
+            ("10.88.0.22:8080", false),
+        ] {
+            let rule = format!("{prefix}{dest}");
+            assert_eq!(port_maps(&rule, host, 18787, inner, 18787), ok);
+            assert!(!port_maps(&rule, host, 18788, inner, 18787));
+            assert!(!port_maps(&rule, Ipv4Addr::LOCALHOST, 18787, inner, 18787));
+            assert!(!port_maps(&rule, host, 18787, inner, 8443));
+        }
+    }
 }
 
 fn forwarding_ready(filter: &str) -> bool {
@@ -149,15 +182,17 @@ pub(super) fn inspect(pod: &Instance, from: Ipv4Addr) -> std::result::Result<Rou
     if inbound == outbound {
         return Err("mapping");
     }
+    let (api, ui) = pod.listeners();
     let mut nat =
         checked(system_tool("nft").args(["list", "table", "inet", "netavark"])).unwrap_or_default();
-    if !port_maps(&nat, pod.bind, pod.port, inner, 8080) {
+    if !port_maps(&nat, pod.bind, pod.port, inner, api) {
         nat = checked(system_tool("iptables-save").args(["-t", "nat"])).map_err(|_| "mapping")?;
     }
-    if !port_maps(&nat, pod.bind, pod.port, inner, 8080)
+    if !port_maps(&nat, pod.bind, pod.port, inner, api)
         || pod
             .admin_port
-            .is_some_and(|port| !port_maps(&nat, pod.bind, port, inner, 8443))
+            .zip(ui)
+            .is_some_and(|(port, target)| !port_maps(&nat, pod.bind, port, inner, target))
     {
         return Err("mapping");
     }
@@ -175,7 +210,7 @@ pub(super) fn inspect(pod: &Instance, from: Ipv4Addr) -> std::result::Result<Rou
     ]))
     .unwrap_or_default();
     let mut denies = [false; 2];
-    for (n, port) in [8080, 8443].into_iter().enumerate() {
+    for (n, port) in std::iter::once(api).chain(ui).enumerate() {
         let fields = [
             format!("IN={inbound}"),
             format!("OUT={outbound}"),

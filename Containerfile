@@ -24,5 +24,5 @@ ENV HOME=/state CODEX_HOME=/state/codex OPENCODEX_HOME=/state/opencodex \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt NODE_USE_ENV_PROXY=1 \
     NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1
 ENV PATH="/app/node_modules/.bin:/opt/caveman/bin:${PATH}" CAVEMAN_LISTEN=127.0.0.1:8787 OCX_TELEMETRY=0 DO_NOT_TRACK=1 CODEX_CLIENT_VERSION=0.177.3
-EXPOSE 8080 8443
+LABEL io.caveman.port-layout="mapped-v1"
 ENTRYPOINT ["/app/caveman-supervisor"]

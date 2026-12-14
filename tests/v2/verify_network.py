@@ -28,6 +28,9 @@ OTHER = "192.168.70.154"
 CONTAINER = "10.88.20.8"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
 PARENT = os.readlink("/proc/self/ns/net")
+# Exercise the old mapping independently with CAVEMAN_TEST_LEGACY=1.
+MAPPED = os.environ.get("CAVEMAN_TEST_LEGACY") != "1"
+INNER_API, INNER_UI = (18787, 21000) if MAPPED else (8080, 8443)
 
 
 def ns():
@@ -86,7 +89,7 @@ else:
         while True:
             c,_=s.accept()
             c.close()
-    for port in (8080,8443):
+    for port in (8080,8443,18787,21000):
         s=socket.create_server(("10.88.20.8",port))
         threading.Thread(target=worker,args=(s,),daemon=True).start()
 print("up",flush=True)
@@ -152,7 +155,7 @@ def netfilter():
     # The third mapping is deliberately NOT a Pod port. Check that a rule
     # for the real gateway does not open this alias or the container IP.
     nat = "table inet netavark {\nchain forward_port {\ntype nat hook prerouting priority dstnat; policy accept;\n"
-    for public, private in [(18787,8080),(10100,8443),(19990,8080)]:
+    for public, private in [(18787,INNER_API),(10100,INNER_UI),(19990,INNER_API)]:
         nat += f"ip daddr {HOST} tcp dport {public} dnat ip to {CONTAINER}:{private}\n"
     cmd("nft","-f","-",stdin=nat+"}\n}\n")
 
@@ -208,12 +211,70 @@ def prepare(root, tool, manager, uid):
     return base,home,after
 
 
+def simultaneous_owners(tool, manager):
+    """Two unprivileged UIDs request the same ports in one network namespace."""
+    import socket
+    import time
+    detached()
+    with ExitStack() as stack:
+        for port in (8080, 8443):
+            stack.enter_context(socket.create_server(("0.0.0.0", port)))
+        def launch(uid, hold):
+            jail = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="caveman-race-")))
+            base, home, _ = prepare(jail, tool, manager, uid)
+            flags = home / "manager"
+            (flags / "mapped").touch()
+            if hold:
+                (flags / "hold-start").touch()
+            def isolate():
+                os.chroot(jail)
+                os.chdir(base)
+                os.setgroups([])
+                os.setgid(uid)
+                os.setuid(uid)
+                os.umask(0o077)
+            proc = subprocess.Popen(
+                ["/usr/bin/cavectl", "install", "demo", "--image", "localhost/test:v2",
+                 "--bind", HOST, "--port", "8080", "--admin-port", "8443",
+                 "--allow-port-fallback", "--json"],
+                env=dict(ENV, HOME=base, USER="owner"), preexec_fn=isolate,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            return proc, flags
+        def read(proc):
+            out, _ = proc.communicate(timeout=18)
+            assert proc.returncode == 0
+            pod = json.loads(out)
+            assert pod["active"] and pod["mapped_ports"]
+            return pod["port"], pod["admin_port"]
+        first, flags = launch(1002, True)
+        try:
+            for _ in range(250):
+                if (flags / "handoff").exists():
+                    break
+                assert first.poll() is None
+                time.sleep(.02)
+            assert (flags / "handoff").exists()
+            # No TCP port is bound now. Only the in-kernel claim protects
+            # the transition to the new systemd service across owners.
+            for port in (18787, 18801):
+                with socket.socket() as probe:
+                    probe.bind((HOST, port))
+            second, _ = launch(1003, False)
+            assert read(second) == (18788, 18802)
+        finally:
+            (flags / "hold-start").unlink(missing_ok=True)
+            previous = read(first)
+        assert previous == (18787, 18801)
+        print("fixture=cross_uid_overlapping_install_handoff_guard_ok", flush=True)
+
+
 def exercise(tool,manager,connect,outgoing,uid,release=None):
     detached()
     with tempfile.TemporaryDirectory(prefix="caveman-lan-") as path:
         root=Path(path)
         base,home,after=prepare(root,tool,manager,uid)
         flags=home/"manager"
+        if MAPPED: (flags/"mapped").touch()
         original=after.read_bytes()
         user="owner" if uid else "root"
         def isolate():
@@ -244,6 +305,7 @@ def exercise(tool,manager,connect,outgoing,uid,release=None):
                 raise AssertionError((args[0],args[-1] if args[0]=="network" else "operation",result.returncode,reason))
             return json.loads(result.stdout)
         item=call("install","demo","--bind",HOST,"--port","18787","--admin-port","10100","--image","localhost/test:v2")
+        assert item["mapped_ports"] == MAPPED
         pin=item["fingerprint_sha256"]
         def network(mode="check",client=PC,source=PC,fail=None,public="18787",identity=pin,upload=False):
             return call("network","demo",identity,HOST,public,"10100",client,mode,
@@ -353,7 +415,8 @@ def exercise(tool,manager,connect,outgoing,uid,release=None):
         connect(10100,False)
         connect(18787,False,OTHER)
         connect(19990,False)
-        connect(8080,False,target=CONTAINER)
+        connect(INNER_API,False,target=CONTAINER)
+        connect(INNER_UI,False,target=CONTAINER)
         assert network("allow-gateway")["changed"]==0
         # Simulate the UFW chain being reconstructed from its persistent file
         # only in this throwaway routing namespace.
@@ -389,7 +452,7 @@ def exercise(tool,manager,connect,outgoing,uid,release=None):
         assert network("allow-both")["changed"]==2
         outbound("allow-outbound",network()["outbound"]["review"])
         edited=after.read_bytes()
-        after.write_bytes(edited.replace(b"--dport 8080",b"--dport 8090"))
+        after.write_bytes(edited.replace(f"--dport {INNER_API}".encode(),b"--dport 8090"))
         assert network()["fw"]=="conflict"
         network("revoke",fail="modified network rules")
         network("allow-gateway",fail="modified network rules")
@@ -430,6 +493,8 @@ if __name__=="__main__":
         connect=scope.enter_context(peer("pc","lan0","workstation",HOST+"/24"))
         outgoing=scope.enter_context(peer("pod","podman0","pod","10.88.20.1/24"))
         netfilter()
+        if MAPPED:
+            simultaneous_owners(binary,manager)
         for uid in (1002,0):
             exercise(binary,manager,connect,outgoing,uid,release)
-    print("isolation=netns_chroot_verified packaged="+str(bool(release)))
+    print(f"isolation=netns_chroot_verified packaged={bool(release)} mapped={MAPPED}")

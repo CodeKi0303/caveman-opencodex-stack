@@ -14,6 +14,7 @@ Usage: install-linux.sh --server|--client|--both [options]
   --client         Install caveman-client only
   --both           Install both roles
   --issuer-only    With --server, update only a previously managed device issuer
+  --control-only   With --server, update only a previously managed cavectl
   --check          Run read-only preflight, never install or start anything
   --from-source    Build from this Git checkout using cargo --locked
   --enable-bridge  Install and enable the user bridge after importing a profile
@@ -36,7 +37,7 @@ safe_root_directory() {
 role=
 check=0
 source_build=0
-issuer_only=0
+only=
 bridge=0
 linger=0
 for arg in "$@"; do
@@ -46,7 +47,8 @@ for arg in "$@"; do
             [[ -z $role ]] || fail "select one role"
             role=${arg#--} ;;
         --check) check=1 ;;
-        --issuer-only) issuer_only=1 ;;
+        --issuer-only) [[ -z $only ]] || fail 'select one tool'; only=caveman-client ;;
+        --control-only) [[ -z $only ]] || fail 'select one tool'; only=cavectl ;;
         --from-source) source_build=1 ;;
         --enable-bridge) bridge=1 ;;
         --enable-linger) linger=1 ;;
@@ -54,9 +56,9 @@ for arg in "$@"; do
     esac
 done
 [[ -n $role ]] || { usage; exit 2; }
-if (( issuer_only )); then
+if [[ -n $only ]]; then
     [[ $role == server && $bridge == 0 && $linger == 0 && $source_build == 0 ]] ||
-        fail '--issuer-only requires a binary --server release with no other changes'
+        fail 'a single tool update requires a binary --server release with no other changes'
 fi
 [[ $role != server || $bridge == 0 ]] || fail "--enable-bridge requires --client or --both"
 [[ $role != client || $linger == 0 ]] || fail "--enable-linger requires --server or --both"
@@ -94,7 +96,7 @@ for dir in "$here/bin" "$here" "$repo/bin" "$repo"; do
 done
 [[ -n $bindir ]] || source_build=1
 if (( source_build )); then
-    (( ! issuer_only )) || fail 'issuer update requires the packaged binary'
+    [[ -z $only ]] || fail 'tool update requires the packaged binary'
     [[ -f $repo/Cargo.toml && -f $repo/Cargo.lock && -f $repo/crates/client/Cargo.toml ]] ||
         fail 'missing Linux release binaries or complete Git source tree'
     command -v cargo >/dev/null && command -v rustc >/dev/null ||
@@ -105,29 +107,35 @@ if (( source_build )); then
 fi
 out=$HOME/.local/bin
 records=$HOME/.local/share/caveman/installer
-if (( issuer_only )); then
+if [[ -n $only ]]; then
     for dir in "$HOME/.local" "$out" "$HOME/.local/share" "$HOME/.local/share/caveman" "$records"; do
-        [[ -d $dir && -O $dir && ! -L $dir ]] || fail 'unsafe issuer directory'
+        [[ -d $dir && -O $dir && ! -L $dir ]] || fail 'unsafe tool directory'
     done
-    # Serialize issuer updates with a directory lock. No persistent lock file.
+    # Serialize tool updates with a directory lock. No persistent lock file.
     exec 9<"$records"
-    flock -n 9 || fail 'another issuer update is active'
-    dest=$out/caveman-client
-    receipt=$records/caveman-client.sha256
+    flock -n 9 || fail 'another tool update is active'
+    dest=$out/$only
+    receipt=$records/$only.sha256
     for file in "$dest" "$receipt"; do
         [[ -f $file && -O $file && ! -L $file && $(stat -c %h -- "$file") == 1 ]] ||
-            fail 'missing or unsafe issuer or receipt'
+            fail 'missing or unsafe tool or receipt'
     done
     [[ $(sha256sum < "$dest" | cut -d' ' -f1) == "$(<"$receipt")" ]] ||
-        fail 'refusing to update an unmanaged or modified issuer'
-    source_client=$bindir/caveman-client
-    [[ -x $source_client && ! -L $source_client ]] || fail 'invalid packaged issuer'
-    "$source_client" issue --help </dev/null >/dev/null || fail 'issuer self-check failed'
+        fail 'refusing to update an unmanaged or modified tool'
+    source_tool=$bindir/$only
+    [[ -x $source_tool && ! -L $source_tool ]] || fail 'invalid packaged tool'
+    probe=issue
+    [[ $only != cavectl ]] || probe=install
+    "$source_tool" "$probe" --help </dev/null >/dev/null || fail 'tool self-check failed'
+    if [[ $only == cavectl ]]; then
+        "$source_tool" list --json </dev/null >/dev/null ||
+            fail 'controller cannot read the existing Pod registry'
+    fi
     if (( ! check )); then
         # Prepare both replacements before publishing either. Keep the original
         # available on the same filesystem until the new receipt is in place.
         next_bin='' next_receipt='' prior=''
-        cleanup_issuer() {
+        cleanup_tool() {
             if [[ -n $prior && -f $prior && ! -L $prior && -n $next_bin && ! -e $next_bin &&
                   -n $next_receipt && -f $next_receipt ]]; then
                 mv -fT -- "$prior" "$dest" || return 1
@@ -136,19 +144,19 @@ if (( issuer_only )); then
                 if [[ -n $staged && -f $staged ]]; then rm -f -- "$staged"; fi
             done
         }
-        trap cleanup_issuer EXIT
-        next_bin=$(mktemp "$out/.issuer-bin.XXXXXXXX")
-        next_receipt=$(mktemp "$records/.issuer-record.XXXXXXXX")
-        prior=$(mktemp "$out/.issuer-backup.XXXXXXXX")
-        install -m 0755 "$source_client" "$next_bin"
+        trap cleanup_tool EXIT
+        next_bin=$(mktemp "$out/.tool-bin.XXXXXXXX")
+        next_receipt=$(mktemp "$records/.tool-record.XXXXXXXX")
+        prior=$(mktemp "$out/.tool-backup.XXXXXXXX")
+        install -m 0755 "$source_tool" "$next_bin"
         cp -p -- "$dest" "$prior"
-        digest=$(sha256sum < "$source_client" | cut -d' ' -f1)
-        [[ $(sha256sum < "$next_bin" | cut -d' ' -f1) == "$digest" ]] || fail 'issuer staging failed'
+        digest=$(sha256sum < "$source_tool" | cut -d' ' -f1)
+        [[ $(sha256sum < "$next_bin" | cut -d' ' -f1) == "$digest" ]] || fail 'tool staging failed'
         printf '%s\n' "$digest" > "$next_receipt"
-        [[ $(sha256sum < "$prior" | cut -d' ' -f1) == "$(<"$receipt")" ]] || fail 'issuer changed'
+        [[ $(sha256sum < "$prior" | cut -d' ' -f1) == "$(<"$receipt")" ]] || fail 'tool changed'
         mv -fT -- "$next_bin" "$dest"
         mv -fT -- "$next_receipt" "$receipt"
-        [[ $(sha256sum < "$dest" | cut -d' ' -f1) == "$(<"$receipt")" ]] || fail 'issuer verification failed'
+        [[ $(sha256sum < "$dest" | cut -d' ' -f1) == "$(<"$receipt")" ]] || fail 'tool verification failed'
     fi
     exit 0
 fi

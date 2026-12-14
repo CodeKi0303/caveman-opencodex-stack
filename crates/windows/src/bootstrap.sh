@@ -16,8 +16,10 @@ personal_control=088afc912d773ae215c741b3ef547868578de36fd6b7bfff498cb2f4c741b87
 deletion_control=0dc373a2a9f6c3c7722b0ae03a919ea7ee600ef9a2c37b5b186b995e64b81a1c
 remote_control=8c0a27bfd7df0b7021e2de609b1a80e7ffc07fa70be8f79f5c1c98f55173bd99
 previous_probe_control=9db4bdeb64659f08137ee474041b5abe125217fbc30ea351a128f221932a0637
-recognized_control() { [[ $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
-case "$mode" in inspect|install|issuer|maintenance) ;; *) exit 2 ;; esac
+alpha1_control=789f8b0f182b6d7f9da88301904bc9f63ce13388440289442e774a039b0ac988
+alpha2_control=b8871913b35303251e1c3a8452103b9ae10d15923f51103dcb865dfd314ac0c8
+recognized_control() { [[ $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
+case "$mode" in inspect|install|issuer|controller|maintenance) ;; *) exit 2 ;; esac
 fail() { printf 'CAVE2_ERROR|%s\n' "$1"; exit 1; }
 caller=$(id -un) || fail invalid_owner
 [[ -z $owner || $owner == "$caller" ]] || fail wrong_owner
@@ -116,9 +118,14 @@ checks() {
         elif [[ $tool == caveman-client ]] &&
              legacy_issuer "$(sha256sum <"$path" | cut -d' ' -f1)"; then
             printf 'CAVE2_ISSUER|legacy\n'
-        elif [[ $owner_uid == 0 && $tool == cavectl ]] &&
-             ! recognized_control "$(sha256sum <"$path" | cut -d' ' -f1)"; then
-            issues+=(cavectl)
+        elif [[ $tool == cavectl ]]; then
+            local installed
+            installed=$(sha256sum <"$path" | cut -d' ' -f1)
+            if [[ $owner_uid == 0 ]] && ! recognized_control "$installed"; then
+                issues+=(cavectl)
+            elif [[ $installed != "${tool_digest,,}" ]]; then
+                printf 'CAVE2_CONTROL|legacy\n'
+            fi
         fi
     done
     local IFS=,
@@ -192,6 +199,20 @@ if [[ $mode == maintenance ]]; then
     [[ -x $release/bin/cavectl && ! -L $release/bin/cavectl &&
         $(sha256sum <"$release/bin/cavectl" | cut -d' ' -f1) == "${tool_digest,,}" ]] || fail checksum
     env -i "${environment[@]}" "$release/bin/cavectl" "$@" --json </dev/null
+    exit 0
+fi
+if [[ $mode == controller ]]; then
+    # Approved, receipt-checked upgrade for a new installation.
+    control=$owner_home/.local/bin/cavectl
+    [[ -f $control && -x $control && ! -L $control && -O $control &&
+       $tool_digest =~ ^[a-fA-F0-9]{64}$ && -x $release/bin/cavectl &&
+       ! -L $release/bin/cavectl &&
+       $(sha256sum <"$release/bin/cavectl" | cut -d' ' -f1) == "${tool_digest,,}" ]] || fail controller
+    if [[ $(sha256sum <"$control" | cut -d' ' -f1) != "${tool_digest,,}" ]]; then
+        env -i "${environment[@]}" bash "$release/scripts/v2/install-linux.sh" --server --control-only </dev/null >/dev/null 2>&1 || fail controller
+    fi
+    [[ $(sha256sum <"$control" | cut -d' ' -f1) == "${tool_digest,,}" ]] || fail controller
+    checks
     exit 0
 fi
 if [[ $mode == issuer ]]; then

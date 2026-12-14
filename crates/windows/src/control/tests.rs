@@ -421,6 +421,7 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
                 supported: true,
                 ready,
                 legacy_issuer: false,
+                legacy_control: false,
                 home: "/root".into(),
                 owner: "root".into(),
                 summary: "Test".into(),
@@ -461,6 +462,40 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
     action(h, RESUME_SETUP)?;
     assert!(visible(h, POD_NAME));
     set(h, POD_NAME, "lab");
+    assert!(checked(h, PORT_FALLBACK));
+    assert!(setup::port_args(h)?.is_empty());
+    action(h, AUTO_ADMIN)?;
+    assert_eq!(setup::port_args(h)?, " --admin-port auto");
+    set(h, GATEWAY_PORT, "8080");
+    set(h, ADMIN_PORT, "8443");
+    assert_eq!(
+        setup::port_args(h)?,
+        " --port 8080 --admin-port 8443 --allow-port-fallback"
+    );
+    let proposed = setup::install_confirmation(h, &setup::selected(h)?, "lab");
+    assert!(
+        proposed.contains(":8080")
+            && proposed.contains(":8443")
+            && proposed.contains(t("다른 빈 포트", "free ports"))
+    );
+    check(h, PORT_FALLBACK, false);
+    assert_eq!(setup::port_args(h)?, " --port 8080 --admin-port 8443");
+    for bad in [
+        "--help",
+        "0",
+        "65536",
+        "8080 --auth forward",
+        "8080;id",
+        "1234.5",
+    ] {
+        set(h, GATEWAY_PORT, bad);
+        assert!(setup::port_args(h).is_err());
+        set(h, GATEWAY_PORT, "");
+        set(h, ADMIN_PORT, bad);
+        assert!(setup::port_args(h).is_err());
+        set(h, ADMIN_PORT, "");
+    }
+    check(h, PORT_FALLBACK, true);
     let confirm = setup::install_confirmation(h, &setup::selected(h)?, "lab");
     for expected in [
         "lab",
@@ -652,6 +687,7 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
             supported: true,
             ready: true,
             legacy_issuer: true,
+            legacy_control: false,
             home: "/srv/ordinary".into(),
             owner: "ordinary".into(),
             summary: String::new(),
@@ -686,6 +722,7 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
             supported: true,
             ready: true,
             legacy_issuer: false,
+            legacy_control: false,
             home: "/srv/ordinary".into(),
             owner: "ordinary".into(),
             summary: String::new(),

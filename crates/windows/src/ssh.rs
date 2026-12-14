@@ -172,6 +172,30 @@ pub(crate) fn failure(
                 "A Pod or service already uses this name. Refresh the list or choose another name.",
             )
         }
+        _ if message.contains("registered Pod port check failed") => t(
+            "기존 Pod의 포트를 사용할 수 없습니다. 서버 LAN IP와 포트 점유 상태를 확인하세요. 기존 연결 주소는 변경하지 않았습니다.",
+            "A registered endpoint is unavailable. Check the LAN address and port usage. Existing endpoints were not changed.",
+        ),
+        _ if message.contains("selected image does not support mapped Pod ports") => t(
+            "이 이미지는 현재 Pod의 포트 배정을 지원하지 않습니다. 포함된 이미지나 호환 버전을 선택하세요.",
+            "This image cannot use this Pod’s port layout. Choose the bundled image or a compatible version.",
+        ),
+        _ if message.contains("no available gateway port")
+            || message.contains("no available admin port") =>
+        {
+            t(
+                "자동 선택 범위에 빈 포트가 없습니다. 다른 사용 가능한 번호를 직접 입력하세요.",
+                "No free port in the automatic range. Enter an available port manually.",
+            )
+        }
+        _ if message.contains("already assigned or in use") => t(
+            "지정한 포트를 이미 사용 중입니다. 다른 번호를 입력하거나 ‘충돌 시 자동 변경’을 켜세요.",
+            "A requested port is busy. Use another number or select Switch if busy.",
+        ),
+        _ if message.contains("another cavectl operation") => t(
+            "같은 계정의 서버 작업이 끝나지 않았습니다. 잠시 후 목록을 새로 고치고 다시 시도하세요.",
+            "Another operation for this account is still running. Refresh the Pod list and retry.",
+        ),
         _ if message.contains("cannot bind")
             || message.contains("no available port")
             || message.contains("is privileged or assigned") =>
@@ -483,8 +507,12 @@ impl Pod {
         format!("https://{}:{}", self.ip, self.port)
     }
     pub fn label(&self) -> String {
+        let admin = self
+            .admin_port
+            .map(|p| format!("  ·  {} {p}", t("관리 포트", "Admin port")))
+            .unwrap_or_default();
         format!(
-            "{}  ·  {}  ·  {}",
+            "{}  ·  {}  ·  {}{admin}",
             self.name,
             self.status(),
             self.endpoint()

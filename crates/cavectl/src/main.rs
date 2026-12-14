@@ -6,6 +6,8 @@ mod host;
 mod instance;
 #[cfg(unix)]
 mod lifecycle;
+#[cfg(unix)]
+mod ports;
 #[cfg(any(unix, test))]
 mod quadlet;
 

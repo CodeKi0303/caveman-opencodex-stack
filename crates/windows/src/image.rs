@@ -10,8 +10,8 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-pub(crate) const TAG: &str = "localhost/caveman-stack:v2.0.0-alpha.2";
-const ARCHIVE_SHA256: &str = "9b1683cd18f0e2cbbaf0380a55e8cc59889eebf5c21124699b81ec874f099626";
+pub(crate) const TAG: &str = "localhost/caveman-stack:v2.0.0-alpha.3";
+const ARCHIVE_SHA256: &str = "68d07853e3d290a9140cc0eaace797f3e789849964fed13baf47d27d6aedaa19";
 const ARCHIVE_SIZE: u64 = 452_331_520;
 
 // as_owner changes to the owner's home and sets up the user session.
@@ -23,8 +23,8 @@ if [ "$uid" = 0 ]; then
         /usr/bin/env -i HOME=/root USER=root PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/podman "$@"
     }
 fi
-tag=localhost/caveman-stack:v2.0.0-alpha.2
-expected=ca4487975325c7f59dea2326351ddefd98468dde9095ad1bc10e518077319954
+tag=localhost/caveman-stack:v2.0.0-alpha.3
+expected=483bcb62bd3e4feae766ba2df0de773bc0427e07ad060fa6f1daac5cb62382dc
 present() {
     podman image exists "$1" </dev/null >/dev/null 2>&1
     rc=$?
@@ -143,8 +143,8 @@ pub fn load_image(host: &str, owner: &str) -> Result<()> {
             "Check Podman and its image store for the Pod owner.",
         )),
         Some(82) => bail!(t(
-            "서버의 v2.0.0-alpha.2 태그가 다른 이미지를 가리킵니다. 사용할 이미지 태그를 직접 지정하세요.",
-            "The server's v2.0.0-alpha.2 tag points to a different image. Specify another tag.",
+            "서버의 v2.0.0-alpha.3 태그가 다른 이미지를 가리킵니다. 사용할 이미지 태그를 직접 지정하세요.",
+            "The server's v2.0.0-alpha.3 tag points to a different image. Specify another tag.",
         )),
         Some(84) if transfer.is_err() => transfer,
         Some(83..=85) => bail!(t(

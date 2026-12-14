@@ -425,6 +425,7 @@ mod tests {
             bind: "192.168.20.41".parse().unwrap(),
             port: 18787,
             admin_port: None,
+            mapped_ports: false,
             image: "localhost/demo:v2".into(),
             image_id: "1".repeat(64),
             auth: "forward".into(),

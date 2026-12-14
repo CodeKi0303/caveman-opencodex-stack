@@ -113,12 +113,46 @@ async fn callback() -> Result<()> {
     }
     Ok(())
 }
-async fn health() -> Result<()> {
-    let mut ports = vec![8080, 8787, 10101, 8788, 10100];
-    if env::var_os("ADMIN_BIND").is_some() {
-        ports.push(8443);
+fn health_ports(gateway: &str, admin: &str) -> Result<Vec<u16>> {
+    let mut ports = vec![8787, 10101, 8788, 10100];
+    for bind in std::iter::once(gateway).chain((!admin.is_empty()).then_some(admin)) {
+        let port = bind
+            .parse::<std::net::SocketAddr>()
+            .context("invalid listener address")?
+            .port();
+        ensure!(
+            port != 0 && !ports.contains(&port),
+            "overlapping service ports"
+        );
+        ports.push(port);
     }
-    for port in ports {
+    Ok(ports)
+}
+
+#[test]
+fn health_tracks_dynamic_and_legacy_listeners() {
+    assert_eq!(
+        health_ports("0.0.0.0:18789", "0.0.0.0:21000").unwrap(),
+        [8787, 10101, 8788, 10100, 18789, 21000]
+    );
+    assert_eq!(
+        health_ports("0.0.0.0:8080", "").unwrap(),
+        [8787, 10101, 8788, 10100, 8080]
+    );
+    assert!(
+        health_ports("0.0.0.0:8080", "0.0.0.0:8443")
+            .unwrap()
+            .contains(&8443)
+    );
+    for bad in ["0.0.0.0:0", "invalid", "0.0.0.0:10100", "0.0.0.0:18789"] {
+        assert!(health_ports("0.0.0.0:18789", bad).is_err());
+    }
+}
+
+async fn health() -> Result<()> {
+    let gateway = env::var("GATEWAY_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    let admin = env::var("ADMIN_BIND").unwrap_or_default();
+    for port in health_ports(&gateway, &admin)? {
         timeout(
             Duration::from_secs(1),
             TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),

@@ -75,6 +75,10 @@ const ISSUE_ADMIN: i32 = 316;
 const ISSUE_HINT: i32 = 447;
 const RELEASES: i32 = 119;
 const ADMIN_PORT: i32 = 225;
+const GATEWAY_PORT: i32 = 514;
+const GATEWAY_LABEL: i32 = 515;
+const AUTO_ADMIN: i32 = 516;
+const PORT_FALLBACK: i32 = 517;
 const ADMIN_OPEN: i32 = 117;
 const ADMIN_COPY: i32 = 118;
 
@@ -571,8 +575,8 @@ fn show_page(h: HWND, requested: i32) {
             "Only this login's Caveman v2 Pods are listed. Sign in as the owner to see a different account's servers.",
         ),
         NEW_POD if setup::count() == Some(0) => t(
-            "서버 이름을 입력하고 LAN IP를 확인한 뒤 ‘Pod 설치 및 시작’을 누르세요. 관리 포트와 이미지는 비워 둬도 됩니다.",
-            "Enter a Pod name, check the LAN IP and choose Install and start Pod. Admin port and image are optional.",
+            "이름과 LAN IP를 확인하세요. 일반 포트는 빈 번호를 자동 선택합니다. 관리 화면은 기본으로 꺼져 있습니다.",
+            "Check the name and LAN IP. A free gateway port is selected automatically. The dashboard is off by default.",
         ),
         NEW_POD => t(
             "Pod 이름은 소문자로 시작하고 소문자, 숫자, 하이픈으로 31자까지 입력하세요. 기본 이미지는 ZIP에 포함됩니다.",
@@ -864,15 +868,9 @@ fn administer(h: HWND, action: Action) -> Result<()> {
             "Pod 이름, 사설 IP, 이미지:태그, 장치 ID 또는 CLI 버전(x.y.z)을 확인하세요.",
             "Check Pod name, private IP, image:tag, device ID or CLI version (x.y.z).",
         ))?;
+    let update_controller = action == Install && setup::legacy_control();
     if action == Install {
-        let port = text(h, ADMIN_PORT);
-        if !port.is_empty() {
-            let port = admin::admin_port(&port).context(t(
-                "관리 포트를 1024~65535로 지정하거나 비워 두세요.",
-                "Leave Admin port empty or enter 1024–65535.",
-            ))?;
-            command.push_str(&format!(" --admin-port {port}"));
-        }
+        command.push_str(&setup::port_args(h)?);
     }
     let mut secret = Zeroizing::new(String::new());
     if action == Callback {
@@ -931,6 +929,9 @@ fn administer(h: HWND, action: Action) -> Result<()> {
         )
     };
     task(h, progress, move || {
+        if update_controller {
+            crate::bootstrap::update_controller(&host, &owner)?;
+        }
         if bundled {
             crate::image::load_image(&host, &owner)?;
         }
@@ -967,6 +968,8 @@ fn action(h: HWND, id: i32) -> Result<()> {
         TO_SAVED => show_page(h, SAVED),
         PRIMARY => action(h, primary_action(status(), client::is_applied()?).0)?,
         TO_SETUP => show_page(h, REMOTE),
+        AUTO_ADMIN => set(h, ADMIN_PORT, t("자동", "auto")),
+        PORT_FALLBACK => {}
         TO_NETWORK | NET_BACK | NET_CHECK_SERVICE | NET_CHECK_ADMIN | NET_RETRY | NET_ISSUE
         | NET_ALLOW | NET_REVOKE | NET_EGRESS | NET_LIVE | OUT_ALLOW | OUT_REVOKE | OUT_BACK
         | OUT_RETRY => lan::handle(h, id)?,

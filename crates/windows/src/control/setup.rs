@@ -73,6 +73,7 @@ pub(super) fn address_changed(h: HWND) {
         ISSUE_PATH,
         DEVICE,
         POD_NAME,
+        GATEWAY_PORT,
         ADMIN_PORT,
         BIND,
         INSTALL_IMAGE,
@@ -84,6 +85,7 @@ pub(super) fn address_changed(h: HWND) {
     }
     set(h, ISSUE_PORT, "18788");
     check(h, ISSUE_ADMIN, false);
+    check(h, PORT_FALLBACK, true);
     check(h, FORWARD, false);
     enable(h, RESUME_SETUP, false);
     unsafe {
@@ -387,13 +389,97 @@ fn new_pod(h: HWND) {
     show_page(h, NEW_POD);
 }
 
+pub(super) fn legacy_control() -> bool {
+    CHECKED
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|s| s.state.legacy_control)
+}
+
+fn automatic(value: &str) -> bool {
+    value.eq_ignore_ascii_case("auto") || value == "자동"
+}
+
+pub(super) fn port_args(h: HWND) -> Result<String> {
+    let mut args = String::new();
+    let mut fixed = false;
+    for (id, flag) in [(GATEWAY_PORT, "--port"), (ADMIN_PORT, "--admin-port")] {
+        let input = text(h, id);
+        let value = input.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if automatic(value) {
+            args.push_str(&format!(" {flag} auto"));
+        } else {
+            let port = admin::admin_port(value).context(if id == GATEWAY_PORT {
+                t(
+                    "일반 포트는 비우거나 1024~65535 번호를 입력하세요.",
+                    "Leave Gateway port blank or enter 1024–65535.",
+                )
+            } else {
+                t(
+                    "관리 포트는 비우거나 ‘관리 자동’을 누르거나 1024~65535 번호를 입력하세요.",
+                    "Leave Admin port blank, choose Auto admin or enter 1024–65535.",
+                )
+            })?;
+            fixed = true;
+            args.push_str(&format!(" {flag} {port}"));
+        }
+    }
+    if fixed && checked(h, PORT_FALLBACK) {
+        args.push_str(" --allow-port-fallback");
+    }
+    Ok(args)
+}
+
 pub(super) fn install_confirmation(h: HWND, target: &Target, name: &str) -> String {
     let ip = text(h, BIND);
     let host = &target.host;
     let owner = &target.owner;
-    let admin = match text(h, ADMIN_PORT) {
-        port if port.is_empty() => t("사용 안 함", "Disabled").to_owned(),
+    let gateway = text(h, GATEWAY_PORT);
+    let admin_input = text(h, ADMIN_PORT);
+    let admin = match admin_input.trim() {
+        "" => t("사용 안 함", "Disabled").to_owned(),
+        v if automatic(v) => t("자동 선택 (18801부터)", "Automatic (from 18801)").to_owned(),
         port => format!("https://{ip}:{port}"),
+    };
+    let service = match gateway.trim() {
+        v if v.is_empty() || automatic(v) => format!(
+            "{ip}  {}",
+            t(
+                "(일반 포트 자동 선택, 18787부터)",
+                "(automatic gateway from 18787)"
+            )
+        ),
+        port => format!("https://{ip}:{port}"),
+    };
+    let collision = if [gateway.trim(), admin_input.trim()]
+        .iter()
+        .any(|v| admin::admin_port(v).is_some())
+    {
+        if checked(h, PORT_FALLBACK) {
+            t(
+                "\n지정한 포트가 사용 중이면 다른 빈 포트로 설치합니다. 설치 후 연결 검사에서 실제 번호를 확인하세요.",
+                "\nBusy requested ports will be replaced with free ports. Check the assigned numbers in Check network.",
+            )
+        } else {
+            t(
+                "\n지정한 포트가 사용 중이면 설치를 중단합니다.",
+                "\nInstallation stops if a requested port is busy.",
+            )
+        }
+    } else {
+        ""
+    };
+    let upgrade = if legacy_control() {
+        t(
+            "\n이 계정의 기존 cavectl과 설치 기록만 먼저 갱신합니다. 기존 Pod와 발급 도구는 유지합니다.",
+            "\nFirst update only this account's managed cavectl and receipt. Existing Pods and the issuer stay unchanged.",
+        )
+    } else {
+        ""
     };
     let image = match text(h, INSTALL_IMAGE) {
         image if image.trim().is_empty() => t(
@@ -420,8 +506,8 @@ pub(super) fn install_confirmation(h: HWND, target: &Target, name: &str) -> Stri
         )
     };
     t(
-        &format!("‘{name}’ 서버를 설치하고 시작할까요?\n\nSSH 대상    {host}\n소유 계정    {owner}\n서버 주소    {ip}  (HTTPS 포트 자동 선택)\n관리 화면    {admin}\n인증 방식    {auth}\n이미지    {image}\n\n{scope}\n\n설치 후 이 PC의 접속과 Pod의 외부 DNS·HTTPS를 검사합니다. 방화벽 변경과 실제 Codex 요청은 각각 승인한 경우에만 진행합니다."),
-        &format!("Install and start the server “{name}”?\n\nSSH target    {host}\nOwner    {owner}\nServer    {ip}  (automatic HTTPS port)\nAdmin page    {admin}\nAuthentication    {auth}\nImage    {image}\n\n{scope}\n\nSetup checks PC access and outbound DNS / HTTPS. Firewall changes and a live Codex request each require approval."),
+        &format!("‘{name}’ 서버를 설치하고 시작할까요?\n\nSSH 대상    {host}\n소유 계정    {owner}\n서버 주소    {service}\n관리 화면    {admin}\n인증 방식    {auth}\n이미지    {image}{collision}{upgrade}\n\n{scope}\n\n설치 후 이 PC의 접속과 Pod의 외부 DNS·HTTPS를 검사합니다. 방화벽 변경과 실제 Codex 요청은 각각 승인한 경우에만 진행합니다."),
+        &format!("Install and start the server “{name}”?\n\nSSH target    {host}\nOwner    {owner}\nServer    {service}\nAdmin page    {admin}\nAuthentication    {auth}\nImage    {image}{collision}{upgrade}\n\n{scope}\n\nSetup checks PC access and outbound DNS / HTTPS. Firewall changes and a live Codex request each require approval."),
     ).to_owned()
 }
 
@@ -440,8 +526,13 @@ pub(super) fn pod_result(h: HWND, pod: ssh::Pod, action: Action) {
         }
     }
     if action == Action::Install {
+        if let Some(c) = CHECKED.lock().unwrap().as_mut() {
+            c.state.legacy_control = false;
+        }
         set(h, POD_NAME, "");
+        set(h, GATEWAY_PORT, "");
         set(h, ADMIN_PORT, "");
+        check(h, PORT_FALLBACK, true);
         set(h, INSTALL_IMAGE, "");
         check(h, FORWARD, false);
     }
