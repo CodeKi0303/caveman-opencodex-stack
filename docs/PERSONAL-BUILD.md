@@ -1,4 +1,4 @@
-# Personal 시험판 빌드와 연결 검증
+# Alpha.6 빌드와 공유 모델 검증
 
 사용 안내는 [Personal 시작하기](PERSONAL.md)에 있다. 이 문서는 새 기기 그룹 API와 배포본을 다시 검증할 때 사용한다.
 
@@ -8,12 +8,13 @@ Windows 제어창은 Linux 압축 파일의 SHA-256과 서버 이미지의 SHA-2
 
 1. [Alpha.5 릴리스](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.5)의 `server.oci.tar`, `caveman-linux-x86_64.tar.gz`, `caveman-windows-x86_64.zip`을 `base`에 둔다. 패키지 스크립트는 세 원본의 고정 해시를 확인한다. 별도의 새 출력 폴더를 사용한다.
 2. Linux x86-64에서 Rust의 `x86_64-unknown-linux-musl` 표준 라이브러리와 musl-gcc로 게이트웨이를 빌드한다. 아래 명령의 작업 위치는 저장소 루트다. 여러 OS에서 작업한다면 단계별 소스 변경과 `build/linux` 디렉터리를 전달한다.
-3. 서버 이미지 단계에서는 검증한 원본에서 OpenCodex·Caveman·Codex를 유지하고 새 게이트웨이 레이어를 추가한다. 새 이미지 ID가 cavectl의 정리 허용 목록과 Windows의 이미지 검사에 반영된다.
+3. 서버 이미지 단계에서는 검증한 원본에서 OpenCodex·Caveman·Codex를 유지하고 새 게이트웨이, 감독 프로세스와 패키지 버전 정보를 추가한다. 새 이미지 ID가 cavectl의 정리 허용 목록과 Windows의 이미지 검사에 반영된다.
 
 ```bash
 mkdir -p build/linux
-cargo build --locked --release --target x86_64-unknown-linux-musl -p caveman-transport
+cargo build --locked --release --target x86_64-unknown-linux-musl -p caveman-transport -p caveman-runtime
 cp target/x86_64-unknown-linux-musl/release/caveman-gateway build/linux/
+cp target/x86_64-unknown-linux-musl/release/caveman-supervisor build/linux/
 python3 -B scripts/v2/package-personal-preview.py image --base base --linux build/linux --output build/release
 cargo build --locked --release --target x86_64-unknown-linux-musl -p cavectl -p caveman-client
 cp target/x86_64-unknown-linux-musl/release/cavectl build/linux/
@@ -47,7 +48,7 @@ cargo test --locked --workspace -- --test-threads=1
 
 ```bash
 podman load -i build/release/server.oci.tar
-python3 tests/v2/shared_model_smoke.py --image localhost/caveman-stack:v2.0.0-personal.1
+python3 tests/v2/shared_model_smoke.py --image localhost/caveman-stack:v2.0.0-alpha.6
 ```
 
 스크립트는 외부 포트를 공개하지 않는다. 임시 네트워크 두 개를 각각 다른 개인 Pod에 연결하고 공용 시험 서비스만 양쪽에 연결한다. 같은 주소를 각각 다른 사설 주소로 해석해 HTTPS와 서로 다른 사용자 키를 시험한다. 이 구성은 운영에 필수인 네트워크 설정을 의미하지 않는다. 실제로 접근 가능한 OpenAI 호환 API가 있으면 그 주소를 그대로 사용한다.

@@ -1,7 +1,7 @@
-"""Offline preview built from the checked Alpha.5 archives and local binaries.
+"""Alpha.6 offline release built from the checked Alpha.5 archives and local binaries.
 
 From the workspace root run image, tools and windows in that order. Rebuild
-cavectl after image, then build ControlRoom after tools. See docs/PERSONAL.md.
+cavectl after image, then build ControlRoom after tools. See docs/PERSONAL-BUILD.md.
 """
 from pathlib import Path
 import argparse
@@ -12,7 +12,7 @@ import re
 import tarfile
 import zipfile
 
-VERSION = "v2.0.0-personal.1"
+VERSION = "v2.0.0-alpha.6"
 TAG = "localhost/caveman-stack:" + VERSION
 WINDOWS = "caveman-windows-x86_64.zip"
 LINUX = "caveman-linux-x86_64.tar.gz"
@@ -48,11 +48,17 @@ def server(args):
     image.BUILD = args.linux
     image.OUT = args.output
     image.TIMESTAMP = "2026-12-15T00:00:00Z"
-    digest = image.pack_image(args.base / IMAGE, BASE[IMAGE], BASE_IMAGE, VERSION)
+    supervisor = (args.linux / "caveman-supervisor").read_bytes()
+    check(supervisor.startswith(b"\x7fELF"), "Invalid supervisor binary")
+    files = [("app/caveman-supervisor", supervisor, 0o755)]
+    for name in ["package.json", "package-lock.json"]:
+        data = (Path("packaging/server") / name).read_bytes().replace(b"\r\n", b"\n")
+        files.append(("app/" + name, data, 0o644))
+    digest = image.pack_image(args.base / IMAGE, BASE[IMAGE], BASE_IMAGE, VERSION, files)
     archive = args.output / IMAGE
     code = Path("crates/windows/src/image.rs")
-    text = code.read_text(encoding="utf-8").replace("v2.0.0-alpha.4", VERSION)
-    check(text.count(TAG) == 2, "Wrong preview tag")
+    text = code.read_text(encoding="utf-8")
+    check(text.count(TAG) == 2, "Wrong release tag")
     code.write_text(text, encoding="utf-8", newline="\n")
     replace_pin(code, r'(const ARCHIVE_SHA256: &str = ")[a-f0-9]{64}', image.digest(archive))
     replace_pin(code, r'(const ARCHIVE_SIZE: u64 = )[0-9_]+', f"{archive.stat().st_size:_}")
@@ -88,6 +94,7 @@ def tools(args):
             data = programs.get(member.name) or docs(member.name, old.extractfile(member).read())
             image.write_entry(out, member.name, data, member.mode)
         image.write_entry(out, DOC, Path(DOC).read_bytes())
+        image.write_entry(out, "CHANGELOG.md", Path("CHANGELOG.md").read_bytes())
     with tarfile.open(output) as built:
         for name, data in programs.items():
             check(built.extractfile(name).read() == data and built.getmember(name).mode & 0o111, "Invalid executable")
@@ -121,6 +128,7 @@ def windows(args):
                 out.writestr(name, b)
         out.write(Path(DOC), DOC)
         out.write(Path(DOC), "START-HERE.ko.md")
+        out.write(Path("CHANGELOG.md"), "CHANGELOG.md")
     with zipfile.ZipFile(dest.with_suffix(".part")) as archive:
         check(archive.testzip() is None and len(archive.namelist()) == len(set(archive.namelist())), "Broken ZIP")
         for name in (IMAGE, LINUX):

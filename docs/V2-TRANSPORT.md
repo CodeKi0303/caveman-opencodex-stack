@@ -1,5 +1,7 @@
 # v2 브리지와 LAN 게이트웨이
 
+[Alpha.6 시작 안내](PERSONAL.md) · [공유 모델과 기기별 동기화](PERSONAL.md#이미-실행-중인-로컬-모델-하나를-함께-쓰기)
+
 Codex와 Claude Code는 같은 PC의 브리지에 HTTP로 연결합니다. 브리지는 서버의 HTTPS 인증서와 호스트 이름을 검증하고, 기기마다 발급한 키를 요청에 넣습니다. 게이트웨이는 허용된 경로만 컨테이너 내부의 서비스로 전달합니다. 설치와 연결 파일 발급은 [Linux 운영 가이드](V2-LINUX.md)를 참고하세요.
 
 ## 연결과 인증
@@ -25,6 +27,9 @@ Codex와 Claude Code는 같은 PC의 브리지에 HTTP로 연결합니다. 브�
 | `GET /v1/usage` | 기기 인증 후 서버 전체의 날짜별 사용량을 반환합니다. |
 | `GET /v1/models` | OpenCodex의 모델 목록을 조회합니다. 선택적으로 `?client_version=<버전>`을 붙입니다. `?beta=true`는 Claude 전용 경로입니다. |
 | `GET`, `HEAD /v1/catalog` | OpenCodex에서 목록을 다시 받아 검증하고 성공한 경우에만 파일을 교체합니다. ETag와 If-None-Match를 지원합니다. 갱신에 실패하면 이전 파일을 유지하고 503을 반환합니다. |
+| `GET /v1/codex/sync` | 내 사용자 그룹의 기본 모델, 자동 반영과 동기화 요청 상태를 확인합니다. |
+| `GET /v1/codex/group` | 연결된 기기의 최근 설정 적용 보고를 확인합니다. 원격 자식 기기는 호출할 수 없습니다. |
+| `POST /v1/codex/group` | 등록 기기의 소유 그룹에만 설정을 저장합니다. 이전 변경 번호나 허용되지 않은 모델은 거부합니다. |
 | `POST /v1/responses` | 압축을 켜면 Caveman의 `/compat/opencodex/v1/responses`로 보냅니다. 끄면 OpenCodex로 직접 보냅니다. |
 | `POST /v1/messages`, `POST /v1/messages/count_tokens` | Claude 요청을 OpenCodex로 직접 전달합니다. 두 경로 모두 `?beta=true`를 지원합니다. |
 | `POST /v1/images/generations`, `POST /v1/images/edits` | 이미지 생성과 편집 요청을 OpenCodex로 직접 보냅니다. 참조 이미지를 포함한 JSON 본문만 지원합니다. |

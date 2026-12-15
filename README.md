@@ -1,6 +1,8 @@
 # Caveman Personal
 
-**v2.0.0-personal.1 · 로컬 개발 시험판**
+**v2.0.0-alpha.6 · 프리릴리스**
+
+[Windows 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.6/caveman-windows-x86_64.zip) · [릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.6)
 
 [처음 설치, 개인 Pod 로그인, 공유 모델 연결과 동기화](docs/PERSONAL.md)
 
@@ -76,7 +78,7 @@ cavectl login-status lab
 caveman-client issue lab laptop --out "$HOME/laptop.caveconn"
 ```
 
-연결 파일을 안전하게 전달하고 암호는 별도로 공유합니다. Windows에서 **Control Room → 내 연결 → 파일 선택… → 이 PC 연결** 순으로 진행하세요. 실행 중인 앱의 재시작은 사용자가 선택합니다. 관리 권한이 필요한 기기에만 발급 명령에 `--admin`을 추가합니다.
+연결 파일을 안전하게 전달하고 암호는 별도로 공유합니다. Windows에서 **Control Room → 이 PC → 파일 선택… → 이 PC 연결** 순으로 진행하세요. 실행 중인 앱의 재시작은 사용자가 선택합니다. 관리 권한이 필요한 기기에만 발급 명령에 `--admin`을 추가합니다.
 
 ## 운영 안내
 

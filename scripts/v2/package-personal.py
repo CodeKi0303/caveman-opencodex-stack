@@ -38,7 +38,7 @@ def write_entry(tar, name, data, mode=0o644):
 def json_bytes(data):
     return json.dumps(data, separators=(",",":"), sort_keys=True, ensure_ascii=False).encode()
 
-def pack_image(source=None, expected_sha="6b44569dc57c35f4b3bc91b56d94d1f492f4eba96cc8725ff4dcc8946455de3e", expected_id="f7977275c58293772e418c89fd06b82abb778e615a98351f064c605919141e03", version="v2-personal"):
+def pack_image(source=None, expected_sha="6b44569dc57c35f4b3bc91b56d94d1f492f4eba96cc8725ff4dcc8946455de3e", expected_id="f7977275c58293772e418c89fd06b82abb778e615a98351f064c605919141e03", version="v2-personal", extra_files=()):
     source = source or IMAGE
     require(digest(source) == expected_sha)
     program = (BUILD/"caveman-gateway").read_bytes()
@@ -46,6 +46,9 @@ def pack_image(source=None, expected_sha="6b44569dc57c35f4b3bc91b56d94d1f492f4eb
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as layer:
         write_entry(layer,"app/caveman-gateway",program,0o755)
+        for name,contents,mode in extra_files:
+            require(name in {"app/caveman-supervisor","app/package.json","app/package-lock.json"})
+            write_entry(layer,name,contents,mode)
     plain = buffer.getvalue()
     packed = gzip.compress(plain, compresslevel=9, mtime=0)
     stage = OUT/(IMAGE+".part")
@@ -69,7 +72,9 @@ def pack_image(source=None, expected_sha="6b44569dc57c35f4b3bc91b56d94d1f492f4eb
         manifest["layers"].append(descriptor)
         conf["rootfs"]["diff_ids"].append("sha256:"+sha(plain))
         conf["created"]=TIMESTAMP
-        conf["history"].append({"created":TIMESTAMP,"created_by":"COPY caveman-gateway /app/caveman-gateway"})
+        if extra_files:
+            conf.setdefault("config",{}).setdefault("Labels",{})["org.opencontainers.image.version"]=version
+        conf["history"].append({"created":TIMESTAMP,"created_by":"COPY server runtime and package manifests /app/" if extra_files else "COPY caveman-gateway /app/caveman-gateway"})
         add(manifest["config"],json_bytes(conf))
         manifest["annotations"]["org.opencontainers.image.created"] = TIMESTAMP
         manifest["annotations"]["org.opencontainers.image.version"] = version
@@ -83,6 +88,8 @@ def pack_image(source=None, expected_sha="6b44569dc57c35f4b3bc91b56d94d1f492f4eb
             require(hashlib.file_digest(stream,"sha256").hexdigest() == obj["digest"].split(":")[1])
         with tarfile.open(fileobj=verify.extractfile(blob(descriptor)), mode="r:gz") as layer:
             require(layer.extractfile("app/caveman-gateway").read()==program)
+            for name,contents,mode in extra_files:
+                require(layer.getmember(name).mode == mode and layer.extractfile(name).read()==contents)
     stage.replace(OUT/IMAGE)
     return manifest["config"]["digest"].split(":")[1]
 

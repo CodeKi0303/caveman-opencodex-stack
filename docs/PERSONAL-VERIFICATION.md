@@ -1,6 +1,8 @@
-# Caveman Personal.1 검증 기록
+# Caveman Alpha.6 검증 범위
 
-2026년 12월 15일 · Windows x64와 격리된 Ubuntu 24.04 · 로컬 시험판
+2026년 12월 15일 · Windows x64와 격리된 Ubuntu 24.04
+
+아래 기록은 Alpha.6의 기반인 Personal.1 기능 시험 결과다. Alpha.6에서는 패키지 버전, 배포 문서, 이미지 태그와 파일 해시를 갱신했다. 태그별 빌드와 테스트 결과는 [GitHub Actions](https://github.com/CodeKi0303/caveman-opencodex-stack/actions/workflows/release.yml)에서 확인할 수 있다.
 
 ## 공유 모델 접속
 

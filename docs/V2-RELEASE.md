@@ -1,59 +1,44 @@
-# Caveman v2 릴리스
+# Caveman v2.0.0-alpha.6 프리릴리스
 
-## v2.0.0-alpha.5 설치 파일
+## 설치 파일
 
-[GitHub 프리릴리스](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.5)에서 사용 환경에 맞는 파일을 받으세요.
+Windows에서는 [Windows x64 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.6/caveman-windows-x86_64.zip) 하나를 받으세요. 제어창, 브리지, 원본 OpenCodex 대시보드, Linux 설치 도구와 서버 이미지를 포함합니다. 이번 버전은 Linux 구성도 함께 바뀌어 Windows 전용 패치를 따로 제공하지 않습니다.
 
-| 파일 | 용도 |
-| --- | --- |
-| `caveman-windows-x86_64.zip` | Windows x64 전체 휴대용 패키지. 제어창, 브리지, 대시보드, Linux 설치 도구와 서버 이미지를 포함합니다. |
-| `caveman-windows-alpha4-patch.zip` | Alpha.4 전체 폴더의 사본에 적용하는 Windows 업데이트입니다. |
-| `caveman-linux-x86_64.tar.gz` | Linux x86-64 관리 도구와 클라이언트를 수동 설치할 때 사용합니다. |
-| `server.oci.tar` | Linux에서 서버 이미지만 별도로 불러올 때 사용합니다. |
-| `SHA256SUMS` | 위 네 파일의 SHA-256입니다. |
+Linux에서 직접 설치할 때는 [Linux x86-64 도구](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.6/caveman-linux-x86_64.tar.gz)와 [서버 OCI 이미지](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.6/server.oci.tar)를 받으세요. 이미지 태그는 `localhost/caveman-stack:v2.0.0-alpha.6`입니다.
 
-Windows를 처음 설치할 때는 전체 ZIP을 빈 폴더에 풀고 `ControlRoom.exe`를 실행합니다. 기존 제어창이 열려 있다면 작업을 마친 후 먼저 닫으세요. ZIP에 포함된 Linux 압축 파일과 OCI 이미지는 따로 풀지 마세요. GitHub가 자동으로 만드는 Source code 압축 파일은 개발자용입니다. 이 시험판은 설치 마법사나 GHCR 이동 태그를 배포하지 않습니다.
+## 달라진 점
 
-### Alpha.4에서 업데이트
+- **내 기기와 내 서버**로 화면을 정리했습니다. SSH로 개인 Pod를 준비하고 연결 검사 후 **이 PC 바로 연결**로 첫 기기를 등록할 수 있습니다.
+- **Pod 구성·업데이트**에서 OpenCodex, Caveman과 Codex CLI 버전 및 로그인 상태를 확인하고 Pod의 Codex 기기 코드 로그인을 시작할 수 있습니다.
+- **공유 로컬 모델 연결**에서 Windows나 Linux에 있는 OpenAI 호환 API를 등록할 수 있습니다. 각 개인 Pod에 같은 주소와 본인의 키를 입력하세요. Chat Completions와 Responses를 지원하며, Codex는 내장 `openai` 공급자를 유지합니다.
+- **모델 및 동기화**에서 내 기본 모델을 고르고 등록한 기기의 반영 상태를 확인할 수 있습니다. 원본 OpenCodex에서 바뀐 모델 사용 여부, 컨텍스트와 추론 설정을 반영합니다.
+- Windows, WSL, 원격 Linux와 Pod에서 Codex 응답을 별도로 검사합니다. 실제 요청은 사용량이나 비용을 발생시킬 수 있습니다.
 
-기존 제어창과 트레이 브리지를 종료하고, 기존 폴더의 사본에 패치를 풀어 덮어쓰세요. [Windows 업데이트 및 진단 안내](WINDOWS-BRIDGE-FIX.md)를 확인하세요. 기존에 연결한 Pod와 장치 등록은 유지됩니다.
+## 기존 사용자의 업데이트 순서
 
-Linux 설치 도구와 OCI 이미지는 Alpha.4의 배포 파일을 그대로 사용합니다. 이미지 태그는 `localhost/caveman-stack:v2.0.0-alpha.4`입니다.
+1. 진행 중인 요청을 마치고 기존 제어창과 트레이 브리지를 종료합니다. 새 ZIP 전체를 빈 폴더에 풀고 `ControlRoom.exe`를 엽니다.
+2. **SSH로 준비 → 내 Pod**에서 기존 Pod를 선택합니다. 이전 도구로 표시되면 **Pod 구성·업데이트 → 도구 갱신**을 진행합니다.
+3. **구성 업데이트 및 복구 → 업데이트**에서 동봉 이미지를 적용합니다. 백업 후 해당 Pod가 재시작되므로 함께 사용하는 기기에 잠시 연결 중단이 생길 수 있습니다.
+4. 원격 기기는 **원격 PC → 설치 및 연결**에서 기존 등록을 유지하며 연결 도구를 갱신합니다. **모델 및 동기화**에서 설정을 확인하고 새 Codex 세션으로 검사합니다.
 
-### 이전 버전 사용자
+## 확인할 사항
 
-제어창과 같은 폴더에 새 Linux 설치 도구를 두세요. 기존 계정에 접속한 뒤 **서버 관리**에서 누락된 서비스를 **시작**으로 복구하거나 **Pod 삭제…**에서 보관 후 삭제할 수 있습니다. 전용 이미지 정리 결과를 확인하세요. 다른 Pod 또는 컨테이너가 참조하는 이미지와 보관 데이터는 유지합니다.
+공유 모델과 기기별 동기화 기능은 격리된 시험 환경에서 실제 Codex CLI와 모의 OpenAI 호환 API를 사용해 검증했습니다. 실제 계정 OAuth 승인이나 사용 환경별 모델 성능은 별도로 확인하세요. Windows 실행 파일은 프로젝트 코드 서명이 없는 시험판입니다.
 
-### 여러 사람이 한 서버를 쓸 때
+[시작 안내](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.6/docs/PERSONAL.md) · [검증 범위](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.6/docs/PERSONAL-VERIFICATION.md) · [변경 기록](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.6/CHANGELOG.md) · [SHA256SUMS](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.6/SHA256SUMS)
 
-**일반 포트**를 비우면 18787부터, **관리 자동**을 누르면 18801부터 빈 번호를 고릅니다. 관리 포트를 비워 두면 관리 화면은 열리지 않습니다. **충돌 시 자동 변경**을 켜고 설치를 승인하면 입력한 번호가 사용 중일 때만 다른 번호를 선택합니다. 번호를 고정하려면 이 옵션을 끄세요.
+## 무결성 확인
 
-기존 서비스가 쓰는 8080·8443을 비울 필요가 없습니다. 설치 후 **서버 관리 → 연결 검사**에서 실제 일반·관리 포트를 확인하세요. 공유 서버에서는 각 사용자가 자신의 SSH 계정으로 접속합니다.
-
-### 무결성 확인
-
-Windows PowerShell에서 아래 명령이 출력한 해시를 `SHA256SUMS`의 해당 줄과 대조하세요.
+Windows에서 내려받은 파일의 SHA-256이 SHA256SUMS의 해당 줄과 일치하는지 확인하세요.
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath .\caveman-windows-x86_64.zip
 ```
 
-Linux에서 모두 내려받은 경우 다음 명령으로 확인합니다.
+Linux에서 세 배포 파일과 SHA256SUMS를 같은 폴더에 내려받았다면 다음 명령으로 검증할 수 있습니다.
 
 ```sh
-sha256sum -c SHA256SUMS
+sha256sum --check SHA256SUMS
 ```
 
-### 설치와 운영
-
-- [Windows 제어창](V2-WINDOWS.md)에서 SSH 연결, Pod 설치, 방화벽 및 실제 Codex 요청 검사를 안내합니다.
-- [원격 PC 관리](V2-PERSONAL.md)에서 개인 프로필로 WSL과 SSH 대상을 등록하는 방법을 확인하세요.
-- Linux에서만 설치할 때는 빈 디렉터리에 `tar -xzf caveman-linux-x86_64.tar.gz`로 풀고 `bash scripts/v2/install-linux.sh --client --check`로 환경을 확인합니다. 서버는 [Linux 운영 안내](V2-LINUX.md)를 참고하세요.
-- Pod를 수동으로 로드할 때는 `podman load -i server.oci.tar`를 실행하고 `localhost/caveman-stack:v2.0.0-alpha.4`을 선택합니다.
-- 이번 시험판은 Windows 실행 파일에 별도 프로젝트 코드 서명을 적용하지 않았습니다. WebView2 구성 요소에는 Microsoft 배포본과 고지문이 포함됩니다.
-
-### 개발자용 참고
-
-`Cargo.lock`은 Rust 의존성을 고정합니다. Windows 대시보드를 새로 빌드할 때는 저장소 루트에서 `scripts/v2/build-dashboard.ps1`을 먼저 실행하세요. 제어창이 확인하는 Linux 유틸리티, 컨테이너 이미지 및 대시보드 해시는 해당 배포 파일과 일치해야 합니다. 패키지 교체 후에는 해시와 이미지 태그를 검증하고 제어창을 다시 빌드합니다.
-
-이 태그의 검증된 사전 빌드 파일은 태그에 포함된 `release/v2.0.0-alpha.5/SHA256SUMS`로도 확인할 수 있습니다. 기존 운영 브랜치 및 정식 배포 채널과 구분하여 사용하세요.
+[소스 태그에 포함된 해시](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.6/release/v2.0.0-alpha.6/SHA256SUMS)와도 대조할 수 있습니다. 이번 프리릴리스는 기존 정식 릴리스와 GHCR 배포 채널을 변경하지 않습니다.
