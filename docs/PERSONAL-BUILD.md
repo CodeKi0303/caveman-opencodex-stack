@@ -1,4 +1,21 @@
-# Alpha.6 빌드와 공유 모델 검증
+# Alpha.7 제어창과 배포 파일 만들기
+
+Alpha.7은 Alpha.6의 서버 이미지를 유지합니다. 사용자용 빠른 시작은 [설치 안내](QUICK-SETUP.ko.md), 시험 결과는 [검증 범위](QUICK-SETUP-VERIFICATION.ko.md)에서 확인할 수 있습니다.
+
+1. [공개 Alpha.6](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.6)의 Windows 전체 ZIP을 입력 폴더에 준비합니다. Linux 도구는 Alpha.7에 포함된 `caveman-linux-x86_64.tar.gz`를 사용합니다. 두 파일의 고정 해시는 패키지 스크립트에서 검사합니다.
+2. Codex 0.177.4의 [Windows x64](https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-win32-x64.tgz)와 [Linux x64](https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-linux-x64.tgz) 플랫폼 압축 파일을 입력 폴더의 `cli`에 원래 이름으로 둡니다.
+3. Windows x64에서 현재 사용자 경로와 빌드 경로를 치환한 제어창을 빌드합니다. 아래 예시는 기본 Cargo 출력 위치를 사용합니다. Python 3.11 이상을 사용하고, 출력 폴더는 비어 있어야 합니다.
+
+```powershell
+$env:RUSTFLAGS = "--remap-path-prefix=$HOME=/build/user --remap-path-prefix=$PWD=/src"
+cargo build --release --locked -p caveman-windows --bin ControlRoom
+New-Item -ItemType Directory -Path .\out
+python scripts/v2/package-quick-setup.py --base .\input\caveman-windows-x86_64.zip --linux .\input\caveman-linux-x86_64.tar.gz --cli .\input\cli --exe .\target\release\ControlRoom.exe --output .\out --release-dir .\out\assets
+```
+
+`out/assets`에는 Windows 전체 ZIP과 Alpha.6용 패치, Linux 도구, 서버 이미지, SHA256SUMS만 생성됩니다. 스크립트는 제어창에 포함된 소스와 해시, Linux 실행 파일, CLI 패키지, 라이선스 고지, 전체 ZIP과 패치의 일치 여부를 확인합니다. 직접 다시 빌드한 실행 파일의 해시는 컴파일러와 빌드 환경에 따라 달라질 수 있습니다.
+
+## Alpha.6 기반 이미지와 공유 모델 검증
 
 사용 안내는 [Personal 시작하기](PERSONAL.md)에 있다. 이 문서는 새 기기 그룹 API와 배포본을 다시 검증할 때 사용한다.
 

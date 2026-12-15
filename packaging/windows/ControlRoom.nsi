@@ -12,7 +12,7 @@ RequestExecutionLevel user
 !endif
 
 !define NAME "Caveman Control Room"
-!define VERSION "2.0.0-alpha.6"
+!define VERSION "2.0.0-alpha.7"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\CavemanControlRoom"
 !define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
 

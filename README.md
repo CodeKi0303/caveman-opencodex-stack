@@ -1,10 +1,10 @@
 # Caveman Personal
 
-**v2.0.0-alpha.6-setup.1 · 로컬 시험판**
+**v2.0.0-alpha.7 · 프리릴리스**
 
 [빠른 연결과 기기별 Codex CLI 로그인·업데이트](docs/QUICK-SETUP.ko.md) · 전체 ZIP을 새 폴더에 풀고 **ControlRoom.exe**를 연다. **SSH로 내 서버 준비 → 접속 확인 → 설치하고 이 PC 연결**을 선택한다. 서버가 있으면 **이 PC 연결**을 선택한다. Windows·WSL·Linux x64의 첫 Codex CLI 설치는 동봉한 0.177.4를 사용하며 Node.js나 npm이 필요 없다.
 
-[기존 공개 Alpha.6 릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.6) · 공개 ZIP은 빠른 연결 추가 전 버전이다.
+[Windows x64 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.7/caveman-windows-x86_64.zip) · [Alpha.6용 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.7/caveman-windows-alpha6-patch.zip) · [릴리스 및 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.7) · [검증 범위](docs/QUICK-SETUP-VERIFICATION.ko.md)
 
 [처음 설치, 개인 Pod 로그인, 공유 모델 연결과 동기화](docs/PERSONAL.md)
 
@@ -46,15 +46,15 @@ Alpha.5 설치본에서 넘어올 때는 이전 폴더를 남겨 두고 새 제�
 
 압축을 새 폴더에 풀고 동봉한 **START-HERE.ko.md**를 확인한다. 이전 버전의 제어창과 브리지가 실행 중이라면 작업을 저장한 뒤 해당 버전을 종료하고 시험판을 연다.
 
-- **연결 파일이 있다면** 이 PC → 파일 선택 → 이 PC 연결 순으로 진행한다. 기본 선택은 Codex에만 적용된다.
-- **처음 준비한다면** SSH로 준비 → SSH 연결 확인 → Linux 도구 준비 → 첫 서버 만들기로 이동한다. 원본 OpenCodex 웹 편집이 필요하면 웹 자동을 누른다. 설치와 연결 검사 후 이 PC 바로 연결을 선택한다.
+- **연결 파일이 있다면** 연결 파일로 시작에서 내 기기의 파일을 고르고 이 PC에 연결한다.
+- **처음 준비한다면** SSH로 내 서버 준비 → 접속 확인 → 설치하고 이 PC 연결을 선택한다. 기본 이름과 빈 포트를 자동으로 고른다. 필요한 경우 고급 설정에서 변경한다.
 - **기존 서버가 있다면** 설치할 때 쓴 SSH 계정으로 접속한다. 내 Pod에서 기존 인스턴스를 선택하고 Pod 구성·업데이트를 연다. 로그인, 공유 모델 연결과 버전 확인을 여기서 진행할 수 있다.
-- **WSL 또는 다른 Linux PC**는 원격 PC에서 설정한다. 기기별 연결과 압축을 따로 선택하고 실제 응답 검사에는 사용할 모델 ID를 지정한다. 압축을 켜도 입력에 따라 토큰 수가 줄지 않을 수 있다.
+- **WSL 또는 다른 Linux PC**는 기기 추가에서 선택한다. 기기별로 CLI 로그인, 앱 연결과 압축을 관리하고 기기 설정에서 CLI를 업데이트한다.
 
 ## 먼저 확인할 사항
 
 - Linux 서버는 SSH 로그인 계정의 Podman과 systemd를 사용합니다. 일반 계정은 rootless Podman과 사용자 서비스를, root는 root 소유 Podman과 시스템 서비스를 사용합니다. Ubuntu 24.04·26.04, Debian 13의 x86-64 환경을 목표로 합니다. 인스턴스마다 별도 포트와 상태 디렉터리를 사용합니다.
-- Windows는 설치된 Codex와 Claude의 연결을 관리합니다. 제어창을 닫으면 트레이 브리지만 남습니다. 일반 모델 요청은 LAN HTTPS로 전송합니다. SSH는 서버 관리에만 사용합니다.
+- Windows에서는 기기용 Codex CLI가 없으면 설치합니다. 제어창을 닫아도 트레이 브리지는 연결을 유지합니다. 모델 요청은 LAN HTTPS로 전송합니다. SSH는 서버 설치 및 원격 기기 설정에 사용합니다.
 - 기본 모드는 OpenCodex 계정 풀을 사용합니다. 브리지는 클라이언트의 계정 인증 헤더를 제거합니다. 앱 인증 전달은 서버와 클라이언트가 모두 명시적으로 허용할 때만 사용하세요.
 - Windows 설치 파일은 현재 서명되지 않은 시험 빌드입니다. 운영 전환 전에 [이전 및 검증 절차](docs/V2-MIGRATION.md)를 확인하세요.
 

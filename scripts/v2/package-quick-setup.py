@@ -15,8 +15,8 @@ import tarfile
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[2]
-LABEL = "Caveman-Alpha6-QuickSetup"
-VERSION = b"2.0.0-alpha.6-setup.1"
+LABEL = "Caveman-Alpha7"
+VERSION = b"2.0.0-alpha.7"
 LINUX = "caveman-linux-x86_64.tar.gz"
 EXE = "ControlRoom.exe"
 GUIDE = "docs/QUICK-SETUP.ko.md"
@@ -32,6 +32,7 @@ CLI = {
     "cli/codex-0.177.4-linux-x64.tgz": "59e1a39c26fefa79dc757aaaa0bdcb5416d68b0cb27f0f810b63f653c3709182",
 }
 DOCS = (
+    "CHANGELOG.md", "docs/V2-RELEASE.md", "docs/QUICK-SETUP-VERIFICATION.ko.md",
     "README.md", "THIRD_PARTY.md", "docs/V2-WINDOWS.md", "docs/V2-LINUX.md",
     "docs/V2-PERSONAL.md", "docs/PERSONAL.md", "docs/POD-CONNECTIVITY.ko.md",
     "docs/CODEX-POOL-OAUTH.ko.md", "docs/KEEP-CONNECTIONS.ko.md", GUIDE,
@@ -108,6 +109,9 @@ def build(args):
     sums = out / (LABEL + "-SHA256SUMS.txt")
     require(all(not x.exists() and not x.is_symlink() for x in (folder, full, patch, sums)),
             "Use a fresh destination")
+    if args.release_dir:
+        require(not args.release_dir.exists() and not args.release_dir.is_symlink(),
+                "Provide a new release asset directory")
     require(digest(args.base) == BASE_SHA and digest(args.linux) == TOOLS_SHA,
             "Check the Alpha.6 base ZIP and network.1 Linux tools")
     gui = args.exe.read_bytes()
@@ -170,6 +174,23 @@ def build(args):
                      *(folder / key for key in CLI)):
             print(digest(file), file.relative_to(out).as_posix(), sep="  ", file=f)
             print(file.name, file.stat().st_size)
+    if args.release_dir:
+        # Publish only public package names. Exclude all loose working files.
+        dest = args.release_dir
+        dest.mkdir()
+        names = {
+            "caveman-windows-x86_64.zip": full,
+            "caveman-windows-alpha6-patch.zip": patch,
+            LINUX: folder / LINUX,
+            "server.oci.tar": folder / "server.oci.tar",
+        }
+        with (dest / "SHA256SUMS").open("x", encoding="ascii", newline="\n") as manifest:
+            for name, src in names.items():
+                with src.open("rb") as read, (dest / name).open("xb") as write:
+                    shutil.copyfileobj(read, write, 1024**2)
+                pin = digest(dest / name)
+                require(pin == digest(src), "Incomplete release asset " + name)
+                print(pin, name, sep="  ", file=manifest)
 
 
 if __name__ == "__main__":
@@ -177,4 +198,5 @@ if __name__ == "__main__":
     for option in ("base", "linux", "exe", "cli", "output"):
         parser.add_argument("--" + option, required=True, type=Path)
     parser.add_argument("--verify-base", action="append", default=[], type=Path)
+    parser.add_argument("--release-dir", type=Path, help="Create GitHub assets in a new folder")
     build(parser.parse_args())
