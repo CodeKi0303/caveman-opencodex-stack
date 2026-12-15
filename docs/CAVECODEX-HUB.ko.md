@@ -1,6 +1,6 @@
 # CaveCodex Hub
 
-**2.0.0-alpha.9 · Windows x64 로컬 시험판**
+**2.0.0-alpha.9 · Windows x64 프리릴리스**
 
 Windows의 Codex, WSL과 원격 Linux 기기를 같은 OpenCodex Pod에 연결하는 앱입니다. Caveman은 Pod 안에서 요청 압축을 담당합니다.
 
