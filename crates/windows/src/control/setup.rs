@@ -62,6 +62,7 @@ pub(super) fn load_aliases(h: HWND) {
     }
 }
 pub(super) fn address_changed(h: HWND) {
+    pod::reset(h);
     lan::clear();
     *CHECKED.lock().unwrap() = None;
     *FILE.lock().unwrap() = None;
@@ -203,7 +204,7 @@ pub(super) fn refresh_labels(h: HWND) {
         if ready {
             t("목록 다시 확인", "Retry list")
         } else {
-            t("관리 도구 설치", "Install management tools")
+            t("설치 도구 설치", "Install management tools")
         },
     );
 }
@@ -217,12 +218,12 @@ pub(super) fn prep_hint() -> &'static str {
         )
     } else if state.as_ref().is_some_and(|c| c.state.ready) {
         t(
-            "관리 도구는 준비됐습니다. 서버 목록을 다시 확인하세요.",
+            "설치 도구는 준비됐습니다. 서버 목록을 다시 확인하세요.",
             "Management tools are ready. Retry the Pod list.",
         )
     } else {
         t(
-            "이 단계에서는 관리 도구만 설치합니다. 설치 후 기존 서버를 확인하거나 첫 Pod를 만들 수 있습니다.",
+            "이 단계에서는 설치 도구만 설치합니다. 설치 후 기존 서버를 확인하거나 첫 Pod를 만들 수 있습니다.",
             "This step installs the tools only. Next, choose an existing server or create the first Pod.",
         )
     }
@@ -258,7 +259,7 @@ fn install(h: HWND) -> Result<()> {
         )
     };
     let next = t(
-        "서버 인스턴스(Pod)는 다음 단계에서 별도 확인 후 생성합니다.",
+        "내 Pod는 다음 단계에서 별도 확인 후 생성합니다.",
         "Creating a Pod requires a separate confirmation in the next step.",
     );
     if !confirm(
@@ -400,6 +401,11 @@ pub(super) fn legacy_control() -> bool {
         .as_ref()
         .is_some_and(|s| s.state.legacy_control)
 }
+pub(super) fn control_updated() {
+    if let Some(checked) = CHECKED.lock().unwrap().as_mut() {
+        checked.state.legacy_control = false;
+    }
+}
 
 fn automatic(value: &str) -> bool {
     value.eq_ignore_ascii_case("auto") || value == "자동"
@@ -424,8 +430,8 @@ pub(super) fn port_args(h: HWND) -> Result<String> {
                 )
             } else {
                 t(
-                    "관리 포트는 비우거나 ‘관리 자동’을 누르거나 1024~65535 번호를 입력하세요.",
-                    "Leave Admin port blank, choose Auto admin or enter 1024–65535.",
+                    "웹 포트는 비우거나 ‘웹 자동’을 누르거나 1024~65535 번호를 입력하세요.",
+                    "Leave Web port blank, choose Auto web or enter 1024–65535.",
                 )
             })?;
             fixed = true;
@@ -496,7 +502,7 @@ pub(super) fn install_confirmation(h: HWND, target: &Target, name: &str) -> Stri
     let auth = if checked(h, FORWARD) {
         t("앱 계정 인증 전달", "Forward app credentials")
     } else {
-        t("서버 계정", "Server accounts")
+        t("개인 Pod 로그인", "Personal Pod login")
     };
     let scope = if owner == "root" {
         t(
@@ -510,7 +516,7 @@ pub(super) fn install_confirmation(h: HWND, target: &Target, name: &str) -> Stri
         )
     };
     t(
-        &format!("‘{name}’ 서버를 설치하고 시작할까요?\n\nSSH 대상    {host}\n소유 계정    {owner}\n서버 주소    {service}\n관리 화면    {admin}\n인증 방식    {auth}\n이미지    {image}{collision}{upgrade}\n\n{scope}\n\n설치 후 이 PC의 접속과 Pod의 외부 DNS·HTTPS를 검사합니다. 방화벽 변경과 실제 Codex 요청은 각각 승인한 경우에만 진행합니다."),
+        &format!("‘{name}’ 서버를 설치하고 시작할까요?\n\nSSH 대상    {host}\n소유 계정    {owner}\n서버 주소    {service}\n웹 화면    {admin}\n인증 방식    {auth}\n구성    OpenCodex · Caveman · Codex CLI\n이미지    {image}{collision}{upgrade}\n\n{scope}\n\n설치 후 이 PC의 접속과 Pod의 외부 DNS·HTTPS를 검사합니다. 방화벽 변경과 실제 Codex 요청은 각각 승인한 경우에만 진행합니다."),
         &format!("Install and start the server “{name}”?\n\nSSH target    {host}\nOwner    {owner}\nServer    {service}\nAdmin page    {admin}\nAuthentication    {auth}\nImage    {image}{collision}{upgrade}\n\n{scope}\n\nSetup checks PC access and outbound DNS / HTTPS. Firewall changes and a live Codex request each require approval."),
     ).to_owned()
 }
@@ -545,8 +551,8 @@ pub(super) fn pod_result(h: HWND, pod: ssh::Pod, action: Action) {
     present_inventory(h, Some(&name));
     let guide = match (action, pod.active) {
         (Action::Install, true) => t(
-            "Pod 설치와 시작을 확인했습니다. 이 PC를 연결하려면 장치 파일을 발급하세요.",
-            "Pod installed and running. Issue a device file to connect this PC.",
+            "Pod 설치와 시작을 확인했습니다. 연결 확인 후 이 PC를 바로 연결할 수 있습니다.",
+            "Pod installed and running. Connect this PC after verification.",
         ),
         (Action::Install, false) => t(
             "Pod가 등록됐지만 현재 중지 상태입니다. 상태를 확인한 뒤 시작하세요.",
@@ -588,7 +594,7 @@ fn present_inventory(h: HWND, previous: Option<&str>) {
             feedback(
                 h,
                 t(
-                    "관리 도구는 준비됐지만 서버 목록을 읽지 못했습니다. ‘목록 다시 확인’을 누르세요.",
+                    "설치 도구는 준비됐지만 서버 목록을 읽지 못했습니다. ‘목록 다시 확인’을 누르세요.",
                     "Management tools are ready, but the Pod list was unavailable. Retry the list.",
                 ),
                 true,
@@ -618,6 +624,7 @@ fn present_inventory(h: HWND, previous: Option<&str>) {
     show_page(h, PODS);
 }
 pub(super) fn update_selection(h: HWND) {
+    pod::reset(h);
     lan::clear();
     *FILE.lock().unwrap() = None;
     set(h, ISSUE_DEVICE, "");
@@ -920,13 +927,13 @@ pub(super) fn issue_hint(h: HWND) -> &'static str {
         ISSUE_HINT,
         if admin_port.is_some() {
             t(
-                "일반 장치로 발급합니다. 서버 관리가 필요한 장치에만 관리 권한을 추가하세요.",
-                "Regular access is the default. Include admin access only for a trusted administrator.",
+                "원본 웹 편집을 선택하면 이 Pod의 계정과 모델도 변경할 수 있습니다. 본인 기기에만 허용하세요.",
+                "Web editing changes Pod accounts and models. Grant it only to a personal device.",
             )
         } else {
             t(
-                "이 Pod에는 관리 포트가 없어 일반 장치로만 발급할 수 있습니다.",
-                "This Pod has no admin port. Only regular device access is available.",
+                "이 Pod에는 웹 포트가 없어 일반 장치로만 발급할 수 있습니다.",
+                "This Pod has no web port. Only regular device access is available.",
             )
         },
     );
@@ -951,8 +958,8 @@ pub(super) fn issue_hint(h: HWND) -> &'static str {
 fn issue_question(admin: bool, empty: bool) -> String {
     let question = if admin {
         t(
-            "이 장치에 서버와 OpenCodex 관리 권한을 발급할까요?",
-            "Grant server and OpenCodex admin access?",
+            "이 기기에서 Pod 전체의 계정과 모델을 변경할 수 있도록 원본 웹 편집을 허용할까요?",
+            "Allow this device to edit accounts and models for the entire Pod?",
         )
     } else {
         t(
@@ -1021,8 +1028,8 @@ fn issue(h: HWND) -> Result<()> {
             selected_pod.admin_port.is_some(),
             "{}",
             t(
-                "이 Pod에는 관리 포트가 없습니다. 일반 장치로 발급하세요.",
-                "No admin port is configured. Issue a regular device file.",
+                "이 Pod에는 웹 포트가 없습니다. 일반 장치로 발급하세요.",
+                "No web port is configured. Issue a regular device file.",
             )
         );
         command.push_str(" --admin");
@@ -1084,7 +1091,7 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
         TO_NEW if count().is_some_and(|n| n < MAX_PODS) => new_pod(h),
         TO_NEW => route(h, PODS),
         TO_ACCESS => show_page(h, ACCESS),
-        TO_MAINT => show_page(h, MAINTENANCE),
+        TO_MAINT => pod::handle(h, POD_HUB)?,
         TO_DELETE => prepare_deletion(h)?,
         DELETE_CANCEL => show_page(h, PODS),
         DELETE_CONFIRM => delete_pod(h)?,

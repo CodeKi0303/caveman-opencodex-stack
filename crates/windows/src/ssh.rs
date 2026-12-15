@@ -226,8 +226,8 @@ pub(crate) fn failure(
             || message.contains("is privileged or assigned") =>
         {
             t(
-                "서버 LAN IP와 사용 가능한 포트를 확인하세요. 관리 포트는 비워 둘 수 있습니다.",
-                "Check the server LAN IP and available ports. You can leave the admin port blank.",
+                "서버 LAN IP와 사용 가능한 포트를 확인하세요. 웹 포트는 비워 둘 수 있습니다.",
+                "Check the server LAN IP and available ports. You can leave the web port blank.",
             )
         }
         _ if message.contains("installation retained for diagnosis") => t(
@@ -251,8 +251,8 @@ pub(crate) fn failure(
             "Update the issuer in Server setup before linking a device.",
         ),
         _ if message.contains("Admin endpoint not enabled") => t(
-            "이 Pod에는 관리 포트가 없습니다. ‘관리 권한 포함’을 끄고 일반 장치로 발급하세요.",
-            "No admin port is configured on this Pod. Clear Include admin access and issue a regular device file.",
+            "이 Pod에는 웹 포트가 없습니다. ‘원본 웹 편집 허용’을 끄고 일반 장치로 발급하세요.",
+            "No web port is configured on this Pod. Clear Allow web editing and issue a regular device file.",
         ),
         _ if message.contains("Passphrase must have") => t(
             "서버의 이전 발급 도구가 암호를 거부했습니다. ‘발급 도구 업데이트’를 누른 뒤 다시 시도하세요.",
@@ -423,11 +423,13 @@ fn execute(
     }
     let mut child = ssh
         .creation_flags(CREATE_NO_WINDOW)
-        .stdin(if matches!(action, Action::Issue | Action::Callback) {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(
+            if !secret.is_empty() || matches!(action, Action::Issue | Action::Callback) {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            },
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -450,11 +452,129 @@ fn execute(
     Ok(output.stdout)
 }
 
+// This one-use encrypted file travels inside SSH. The password is generated
+// on Windows and passed by stdin. Never print it, the file or SSH diagnostics.
+const PAIR: &str = r#"
+set -eu
+umask 077
+pod=$1
+device=$2
+port=$3
+web=$4
+tmp=$(mktemp -d "$HOME/.caveman-pair.XXXXXXXX") || exit 121
+trap 'rm -f -- "$tmp/device.caveconn"; rmdir -- "$tmp"' EXIT
+set -- "$HOME/.local/bin/caveman-client" issue "$pod" "$device" --out "$tmp/device.caveconn" --port "$port" --password-stdin
+if [ "$web" = yes ];then set -- "$@" --admin;fi
+"$@" >/dev/null
+cat "$tmp/device.caveconn"
+"#;
+pub fn pair(
+    host: &str,
+    owner: &str,
+    pod: &Pod,
+    device: &str,
+    port: u16,
+    web: bool,
+    password: &str,
+) -> Result<Vec<u8>> {
+    ensure!(
+        admin::destination(host)
+            && !owner.is_empty()
+            && admin::owner(owner)
+            && admin::pod(&pod.name)
+            && pod.active
+            && device.starts_with("winpc")
+            && admin::device_id(device)
+            && port >= 1024
+            && (!web || pod.admin_port.is_some()),
+        "Invalid enrollment"
+    );
+    let command = format!(
+        "{} {} {device} {port} {}",
+        as_owner(owner, PAIR)?,
+        pod.name,
+        if web { "yes" } else { "no" }
+    );
+    let mut child = openssh("ssh.exe", host)?
+        .args(["-T", "--", host, &command])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let sent = child
+        .stdin
+        .take()
+        .map(|mut pipe| {
+            pipe.write_all(password.as_bytes())
+                .and_then(|_| pipe.write_all(b"\n"))
+        })
+        .transpose();
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        bail!(
+            "{}",
+            failure(
+                out.status.code(),
+                &out.stderr,
+                "caveman-client issue",
+                Action::Issue
+            )
+        )
+    }
+    sent?;
+    ensure!(
+        (8..=128 * 1024).contains(&out.stdout.len()),
+        "Invalid enrollment file"
+    );
+    Ok(out.stdout)
+}
+
 fn invalid_reply() -> &'static str {
     t(
         "서버 결과를 확인할 수 없습니다. 설치한 CLI 버전을 확인하세요.",
         "Could not interpret the result. Check the installed CLI version.",
     )
+}
+
+// The endpoint, model and optional credential are never interpolated in SSH.
+// Bind even a read-only inspection to the selected Pod certificate.
+pub fn pod_tools(
+    host: &str,
+    owner: &str,
+    pod: &Pod,
+    operation: &str,
+    payload: Zeroizing<String>,
+) -> Result<Value> {
+    let fingerprint = pod
+        .fingerprint
+        .as_deref()
+        .filter(|s| admin::fingerprint(s))
+        .context(invalid_reply())?;
+    ensure!(
+        pod.active
+            && admin::pod(&pod.name)
+            && !owner.is_empty()
+            && admin::owner(owner)
+            && matches!(
+                operation,
+                "components" | "login" | "logout" | "test" | "add" | "probe"
+            ),
+        "{}",
+        invalid_reply()
+    );
+    let mut command = format!(
+        "cavectl pod-tools {} {operation} --fingerprint {fingerprint}",
+        pod.name
+    );
+    if operation == "login" {
+        execute(host, owner, &command, Action::Login, payload)?;
+        return Ok(serde_json::json!({"ok":true}));
+    }
+    command.push_str(" --json");
+    let reply = execute(host, owner, &command, Action::Status, payload)?;
+    ensure!(reply.len() <= 4096, "{}", invalid_reply());
+    json(&reply)
 }
 
 fn json(bytes: &[u8]) -> Result<Value> {
@@ -563,7 +683,7 @@ impl Pod {
     pub fn label(&self) -> String {
         let admin = self
             .admin_port
-            .map(|p| format!("  ·  {} {p}", t("관리 포트", "Admin port")))
+            .map(|p| format!("  ·  {} {p}", t("웹 포트", "Web port")))
             .unwrap_or_default();
         format!(
             "{}  ·  {}  ·  {}{admin}",

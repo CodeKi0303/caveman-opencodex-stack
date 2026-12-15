@@ -361,6 +361,26 @@ def refresh(state):
     need(n>0 and n==catalog_status(state),"catalog")
     return n
 
+def refresh_settings(state):
+    count=refresh(state)
+    if check_connection(state)["applied"]:
+        need(b"sync-settings" in proc(str(CLIENT),"--help").stdout,"client_update")
+        need(client("sync-settings",code="model_sync").get("state")=="applied","model_sync")
+        validate_codex(state)
+    return count
+
+def probe_model(state,model,expected):
+    need(file_id(CLIENT)==state["client_sha"]==expected,"client_update")
+    need(isinstance(model,str) and re.fullmatch("[A-Za-z0-9][A-Za-z0-9._:+/-]{0,127}",model)
+         and ".." not in model and "//" not in model and not model.endswith("/"),"live_check")
+    current=summary(state)
+    need(current.get("verified") is True and current.get("applied") is True,"bridge")
+    args=["probe","--model",model,"--confirm"]
+    if state["auth"]=="forward":args.append("--allow-forward")
+    data=json.loads(proc(str(CLIENT),*args,code="live_check",timeout=120).stdout)
+    need(data.get("verified") is True and data.get("provider")=="openai","live_check")
+    return dict(current,response=True,provider="openai")
+
 def validate_codex(state):
     import tomllib
     data=tomllib.loads(CFG.read_text())
@@ -420,6 +440,14 @@ def compression(state,enabled):
 def on(state):
     data=check_connection(state)
     pid=check_unit()
+    previous=state["local"]
+    if not data["applied"]:
+        state["baseline"]=file_id(CFG)
+        save(state)
+        if CFG.exists():
+            import tomllib
+            config=tomllib.loads(CFG.read_text())
+            need(not config.get("mcp_servers",{}).get("caveman"),"other_profile")
     if not pid:
         with socket.socket() as s:
             # Match Tokio's Linux listener. Closing the old process can leave
@@ -428,14 +456,21 @@ def on(state):
             try:
                 s.bind(("127.0.0.1",state["local"]))
                 s.listen(1)
-            except OSError:raise Problem("bind")
-    if not data["applied"]:
-        state["baseline"]=file_id(CFG)
-        save(state)
-        if CFG.exists():
-            import tomllib
-            config=tomllib.loads(CFG.read_text())
-            need(not config.get("mcp_servers",{}).get("caveman"),"other_profile")
+            except OSError:
+                # Never rebind an applied config. Disconnecting it restores
+                # the original settings first, then a new port can be saved.
+                need(not data["applied"],"bind")
+                old=state["local"]
+                port=local_port()
+                client("port",str(port),code="bind")
+                state["local"]=port
+                try:
+                    check_connection(state)
+                    save(state)
+                except Exception:
+                    state["local"]=old
+                    client("port",str(old),code="bind")
+                    raise
     was=bool(pid)
     try:
         refresh(state)
@@ -453,6 +488,10 @@ def on(state):
         if not data["applied"]:
             client("restore",code="restore")
         if not was:system("disable","--now",UNIT)
+        if previous!=state["local"]:
+            client("port",str(previous),code="bind")
+            state["local"]=previous
+            save(state)
         raise
 
 def install_client(a,state):
@@ -477,7 +516,13 @@ def install_client(a,state):
         need(hashlib.sha256(exe).hexdigest()==a["client_sha"],"payload")
     if CLIENT.exists():
         need(file_id(CLIENT)==state.get("client_sha"),"modified_client")
-    if file_id(CLIENT)!=a["client_sha"]:atomic(CLIENT,exe,0o700)
+    changed=file_id(CLIENT)!=a["client_sha"]
+    running=False
+    if changed and state.get("device") and service_owned():
+        running=check_unit()!=0
+        if running:
+            need(bridge_alive(state) and endpoint("127.0.0.1",state["local"],"/healthz").get("active_requests")==0,"busy_bridge")
+    if changed:atomic(CLIENT,exe,0o700)
     state.update({"ip":a["ip"],"port":a["port"],"auth":a["auth"],"scope":a["scope"],
         "fingerprint":origin,"client_sha":a["client_sha"]})
     if "local" not in state:state["local"]=local_port()
@@ -486,6 +531,12 @@ def install_client(a,state):
     if not service_owned():atomic(SERVICE,service_text())
     system("daemon-reload")
     check_unit()
+    if running:
+        system("restart",UNIT)
+        for _ in range(40):
+            if bridge_alive(state):break
+            time.sleep(.25)
+        need(bridge_alive(state),"bridge")
     if state.get("device"):on(state)
 
 def enroll(a,state):
@@ -574,12 +625,13 @@ def dispatch():
     elif op=="enroll":enroll(a,state)
     elif op=="update":install_codex(state,a["version"])
     elif op=="status":pass
-    elif op in ("on","off","sync","compress","direct"):
+    elif op in ("on","off","sync","compress","direct","probe"):
         need(state.get("device"),"not_linked")
         need(file_id(CLIENT)==state["client_sha"],"modified_client")
         if op=="on":on(state)
         if op=="off":off(state)
-        if op=="sync":refresh(state)
+        if op=="sync":refresh_settings(state)
+        if op=="probe":return probe_model(state,a.get("model"),a.get("client_sha"))
         if op in ("compress","direct"):compression(state,op=="compress")
     else:raise Problem("action")
     return summary(state)

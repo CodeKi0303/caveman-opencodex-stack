@@ -71,6 +71,32 @@ enum Action {
     /// Fetch aggregate counts from this instance.
     Usage,
     Sync,
+    /// Apply the current user's catalog and model choice to this device now.
+    SyncSettings,
+    /// Show my available models, effective context sizes and device reports.
+    MyModels,
+    /// Send a single, explicitly approved, billable Codex diagnostic.
+    Probe {
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        allow_forward: bool,
+    },
+    /// Save one preference for the current member using the displayed revision.
+    ChooseModel {
+        #[arg(long)]
+        revision: u64,
+        #[arg(long, conflicts_with = "reset", required_unless_present = "reset")]
+        model: Option<String>,
+        #[arg(long)]
+        reset: bool,
+        #[arg(long)]
+        manual: bool,
+        #[arg(long)]
+        sync_now: bool,
+    },
     Compression {
         #[arg(value_parser=["on","off"])]
         mode: String,
@@ -219,6 +245,32 @@ fn main() -> Result<()> {
             json!({"restored":true,"restartNeeded":true})
         }
         Action::Sync => json!({"models":sync(&load()?)?}),
+        Action::SyncSettings => json!({"state":sync_now(&load()?)?}),
+        Action::MyModels => model_group(&load()?)?,
+        Action::Probe {
+            model,
+            confirm,
+            allow_forward,
+        } => {
+            ensure!(confirm, "A model request requires --confirm");
+            let p = load()?;
+            ensure!(
+                p.mode != "forward" || allow_forward,
+                "Credential forwarding requires --allow-forward"
+            );
+            let _ =
+                diagnostic::execute(p, std::path::Path::new("codex"), Some(&model), |_, en| en)?;
+            json!({"verified":true,"provider":"openai"})
+        }
+        Action::ChooseModel {
+            revision,
+            model,
+            reset: _,
+            manual,
+            sync_now,
+        } => {
+            json!({"revision":save_model_group(&load()?,revision,model.as_deref(),!manual,sync_now)?})
+        }
         Action::Compression { mode } => {
             set_compression(mode == "on")?;
             json!({"compression":mode,"restartBridge":true})

@@ -27,6 +27,7 @@ const DRAIN_LIMIT: Duration = Duration::from_secs(30 * 60);
 mod deletion;
 mod images;
 pub(crate) mod network;
+pub(crate) mod pod_tools;
 mod service;
 
 fn systemd_scope() -> &'static str {
@@ -638,6 +639,10 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
             | Action::Doctor
             | Action::LoginCallback { .. }
             | Action::LoginStatus { .. }
+            | Action::PodTools {
+                task: pod_tools::Task::Components | pod_tools::Task::Test,
+                ..
+            }
     );
     paths.check_owner()?;
     let _lock = if readonly || plan {
@@ -669,6 +674,11 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
         }
         Action::Status { name } => report(&paths, &paths.read(&name)?, json),
         Action::Network(request) => network::run(&paths, request, json),
+        Action::PodTools {
+            name,
+            task,
+            fingerprint,
+        } => pod_tools::run(&paths, name, task, &fingerprint, json),
         Action::Delete {
             name,
             confirm,

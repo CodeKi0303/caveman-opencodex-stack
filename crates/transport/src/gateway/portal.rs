@@ -45,6 +45,28 @@ struct Preference {
     // cannot silently overwrite a user's existing preference.
     #[serde(deserialize_with = "required_model")]
     model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automatic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requested: Option<u64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    revision: u64,
+    #[serde(deserialize_with = "required_model")]
+    model: Option<String>,
+    automatic: bool,
+    sync_now: bool,
+}
+impl Preference {
+    fn legacy(&self) -> Value {
+        json!({"revision":self.revision,"model":self.model})
+    }
+    fn policy(&self) -> Value {
+        json!({"revision":self.revision,"model":self.model,"automatic":self.automatic.unwrap_or(true),
+            "sync_now":self.requested==Some(self.revision)})
+    }
 }
 fn required_model<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -62,6 +84,8 @@ struct Report {
     revision: u64,
     state: String,
     platform: String,
+    #[serde(default)]
+    catalog: Option<String>,
 }
 
 fn hash(s: &str) -> String {
@@ -177,14 +201,20 @@ impl State {
             _ if id.remote
                 && !matches!(
                     req.uri().path(),
-                    "/v1/codex/preference" | "/v1/codex/status"
+                    "/v1/codex/preference" | "/v1/codex/status" | "/v1/codex/sync"
                 ) =>
             {
                 Err(StatusCode::FORBIDDEN)
             }
             (&Method::POST, "/v1/codex/authorize") => self.portal.approve(req, id).await,
             (&Method::GET, "/v1/codex/preference") => {
-                Ok(ok(json!(self.preference(&id.member).await?)))
+                Ok(ok(self.preference(&id.member).await?.legacy()))
+            }
+            (&Method::GET, "/v1/codex/sync") => Ok(ok(self.preference(&id.member).await?.policy())),
+            (&Method::GET, "/v1/codex/group") if !id.remote => self.group_state(&id).await,
+            (&Method::POST, "/v1/codex/group") if !id.remote => {
+                let selection: Selection = parse(req).await?;
+                self.write_preference(id, selection, true).await
             }
             (&Method::POST, "/v1/codex/status") => {
                 let report: Report = parse(req).await?;
@@ -192,6 +222,10 @@ impl State {
                     report.state.as_str(),
                     "applied" | "waiting" | "conflict" | "unavailable"
                 ) || !matches!(report.platform.as_str(), "windows" | "linux")
+                    || report
+                        .catalog
+                        .as_deref()
+                        .is_some_and(|v| v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
                 {
                     return Err(BAD);
                 }
@@ -246,6 +280,7 @@ impl State {
             .filter_map(|model| {
                 let slug = model["slug"].as_str()?;
                 if !crate::valid_model_slug(slug)
+                    || model["supported_in_api"] == false
                     || matches!(model["visibility"].as_str(), Some("hide" | "hidden"))
                 {
                     return None;
@@ -263,7 +298,33 @@ impl State {
         Ok(list)
     }
     async fn save_preference(&self, id: Identity, req: Request) -> Result<Response> {
-        let mut next: Preference = parse(req).await?;
+        let form: Preference = parse(req).await?;
+        if form.automatic.is_some() || form.requested.is_some() {
+            return Err(BAD);
+        }
+        self.write_preference(
+            id,
+            Selection {
+                revision: form.revision,
+                model: form.model,
+                automatic: true,
+                sync_now: false,
+            },
+            false,
+        )
+        .await
+    }
+    async fn write_preference(
+        &self,
+        id: Identity,
+        selection: Selection,
+        native: bool,
+    ) -> Result<Response> {
+        let mut next = Preference {
+            revision: selection.revision,
+            model: selection.model,
+            ..Default::default()
+        };
         if let Some(ref slug) = next.model
             && (!crate::valid_model_slug(slug)
                 || !self.models().await?.iter().any(|m| m["slug"] == *slug))
@@ -284,13 +345,36 @@ impl State {
             return Err(StatusCode::CONFLICT);
         }
         next.revision = next.revision.checked_add(1).ok_or(UNAVAILABLE)?;
+        next.automatic = if native {
+            Some(selection.automatic)
+        } else {
+            current.automatic
+        };
+        next.requested = selection.sync_now.then_some(next.revision);
         let path = self.preference_path(&id.member)?;
         let bytes = serde_json::to_vec(&next).map_err(|_| UNAVAILABLE)?;
         tokio::task::spawn_blocking(move || catalog::publish(path, bytes.into()))
             .await
             .map_err(|_| UNAVAILABLE)?
             .map_err(|_| UNAVAILABLE)?;
-        Ok(ok(json!(next)))
+        Ok(ok(if native { next.policy() } else { next.legacy() }))
+    }
+    async fn group_state(&self, id: &Identity) -> Result<Response> {
+        // Never take a device/member name from the caller. Revalidate the
+        // controlling credential and every issued seat before reporting them.
+        let pref = self.preference(&id.member).await?;
+        let devices = self.group_devices(id).await?;
+        let reports = self.portal.reports.lock().await;
+        let states:Vec<_>=devices.into_iter().map(|(device,digest)|{
+            let row=reports.get(&digest).filter(|(t,_)|t.elapsed()<Duration::from_secs(90));
+            let (state,revision,catalog)=match row {
+                None=>("offline",None,None),
+                Some((_,r))=>(if r.revision!=pref.revision{"pending"}else{r.state.as_str()},
+                    Some(r.revision),r.catalog.as_deref()),
+            };
+            json!({"device":device,"current":id.device==device,"state":state,"revision":revision,"catalog":catalog})
+        }).collect();
+        Ok(ok(json!({"preference":pref.policy(),"devices":states})))
     }
     async fn web_api(&self, req: Request) -> Result<Response> {
         if let Some(response) = web::check(&req, "https")? {
@@ -346,7 +430,7 @@ impl State {
                     };
                     json!({"device":name,"platform":platform,"state":state,"current":name==&id.device})
                 }).collect();
-                Ok(ok(json!({"preference":pref,"devices":list})))
+                Ok(ok(json!({"preference":pref.legacy(),"devices":list})))
             }
             "/opencodex/models" => Ok(ok(json!({"models":self.models().await?}))),
             "/opencodex/save" => self.save_preference(id, req).await,

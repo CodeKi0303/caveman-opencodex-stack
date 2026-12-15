@@ -136,6 +136,18 @@ impl Target {
 
 fn reason(code: &str) -> &'static str {
     match code {
+        "live_check" => t(
+            "원격 Codex 응답을 확인하지 못했습니다. 기기 연결, 모델 ID와 로그인 상태를 확인하세요.",
+            "Check the remote connection, model ID and login.",
+        ),
+        "client_update" => t(
+            "원격 기기의 연결 도구를 먼저 갱신하세요. ‘설치 및 연결’에서 기존 등록을 유지합니다.",
+            "Refresh this device with Install and link first. Its registration is retained.",
+        ),
+        "model_sync" => t(
+            "기기의 모델 설정이 충돌하거나 선택한 모델을 사용할 수 없습니다. 직접 수정한 값은 유지했습니다.",
+            "Model unavailable or locally edited. Manual values were preserved.",
+        ),
         "platform" => t(
             "Linux x86-64와 Python 3.11 이상이 필요합니다.",
             "Linux x86-64 and Python 3.11+ are required.",
@@ -149,7 +161,7 @@ fn reason(code: &str) -> &'static str {
             "Pod, SSH login, certificate or device identity mismatch.",
         ),
         "issuer" => t(
-            "서버의 장치 발급 도구를 확인하세요. 같은 버전의 관리 도구가 필요합니다.",
+            "서버의 장치 발급 도구를 확인하세요. 같은 버전의 설치 도구가 필요합니다.",
             "Check the issuer. Use matching management tools.",
         ),
         "systemd" | "unit_conflict" => t(
@@ -246,6 +258,7 @@ fn reason(code: &str) -> &'static str {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Task {
+    Probe,
     Install,
     Status,
     Sync,
@@ -258,6 +271,7 @@ enum Task {
 impl Task {
     fn name(self) -> &'static str {
         match self {
+            Self::Probe => "probe",
             Self::Install => "install",
             Self::Status => "status",
             Self::Sync => "sync",
@@ -645,7 +659,12 @@ fn perform(target: &Target, task: Task, requested: &str, p: client::Profile) -> 
     );
     let mut q = context_for(&p, &scope)?;
     q["op"] = json!(task.name());
-    q["version"] = json!(requested);
+    if task == Task::Probe {
+        q["model"] = json!(requested);
+        q["client_sha"] = json!(bootstrap::client_pins().1);
+    } else {
+        q["version"] = json!(requested);
+    }
     let reply = if task == Task::Install {
         provision(target, &p, &scope, q)?
     } else {
@@ -673,6 +692,7 @@ fn op(id: i32) -> Option<Task> {
         PC_INSTALL => Task::Install,
         PC_STATUS => Task::Status,
         PC_SYNC => Task::Sync,
+        PC_PROBE => Task::Probe,
         PC_APPLY => Task::On,
         PC_RESTORE => Task::Off,
         PC_UPDATE => Task::Update,
@@ -724,6 +744,13 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
         .filter(|n| (19000..20000).contains(n))
         .context("Invalid bridge port")?;
     let ok = reply["verified"] == true && reply["applied"] == true && reply["running"] == true;
+    if action == Task::Probe {
+        ensure!(
+            ok && reply["response"] == true && reply["provider"] == "openai",
+            "{}",
+            reason("live_check")
+        );
+    }
     let off = reply["applied"] == false && reply["running"] == false;
     if matches!(action, Task::Install | Task::On) {
         ensure!(ok, "{}", reason("probe"));
@@ -759,6 +786,7 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
         t("압축 꺼짐", "Compression off")
     };
     let action = match action {
+        Task::Probe => t("Codex 응답 정상 · openai", "Codex verified · openai"),
         Task::Install => t("설치 및 연결 완료", "Installed and connected"),
         Task::Status => t("상태 확인", "Status"),
         Task::Sync => t("카탈로그 동기화 완료", "Catalog synced"),
@@ -783,15 +811,28 @@ fn run_form(h: HWND, id: i32, approve: impl FnOnce(&str) -> bool) -> Result<()> 
     }
     let task = op(id).context("Unknown PC command")?;
     let target = target_from(&text(h, PC_TARGET))?;
-    let version = if matches!(task, Task::Install | Task::Update) {
+    let version = if task == Task::Probe {
+        text(h, PC_MODEL).trim().to_owned()
+    } else if matches!(task, Task::Install | Task::Update) {
         text(h, PC_VERSION).trim().to_owned()
     } else {
         String::new()
     };
-    ensure!(version_ok(&version), "{}", reason("version"));
+    if task == Task::Probe {
+        ensure!(
+            caveman_transport::valid_model_slug(&version),
+            "{}",
+            t(
+                "검사할 모델 ID를 입력하세요.",
+                "Enter the model ID to test."
+            )
+        )
+    } else {
+        ensure!(version_ok(&version), "{}", reason("version"));
+    }
     let _ = target.bind()?;
     let profile = client::load().context(t(
-        "먼저 내 연결에서 일반 기기 프로필을 가져오세요.",
+        "먼저 이 PC에서 일반 기기 프로필을 가져오세요.",
         "Import a personal device profile under Connection first.",
     ))?;
     let title = target.title();
@@ -802,6 +843,11 @@ fn run_form(h: HWND, id: i32, approve: impl FnOnce(&str) -> bool) -> Result<()> 
     };
     if !matches!(task, Task::Status | Task::Sync) {
         let what = match task {
+            Task::Probe=>format!("{}\n{}  ·  openai  ·  {version}\n{}",profile.url,
+                if profile.mode=="forward"{t("이 기기의 인증 정보를 Pod에 전달합니다.","Forward this device's credentials to the Pod.")}
+                else{t("Pod 인증 사용","Pod authentication")},
+                t("선택한 기기에서 실제 Codex 요청을 한 번 보낼까요? 사용량 또는 요금이 발생할 수 있습니다.",
+                "Send one real Codex request from this device? Usage or charges may apply.")),
             Task::Install => {
                 let s = &profile;
                 let auth = if s.mode=="forward" {
@@ -821,8 +867,8 @@ fn run_form(h: HWND, id: i32, approve: impl FnOnce(&str) -> bool) -> Result<()> 
                     s.name,
                     s.url,
                     t(
-                        "현재 사용자의 일반 기기로 등록하고 대상의 Codex 설정과 사용자 브리지만 변경합니다. 필요하면 Bash 경로를 보완합니다.",
-                        "Enroll a non-admin device, start a user bridge and apply Codex settings. Retain the existing npm link for recovery."
+                        "내 기기에 등록하거나 연결 도구를 갱신합니다. 대상의 Codex 설정·전용 브리지와 필요한 경우 Bash 경로를 변경합니다. 갱신된 브리지는 다시 시작합니다.",
+                        "Enroll or update this device, reconnect its Codex, and restart an updated user bridge. Adjust Bash PATH if needed."
                     )
                 )
             }

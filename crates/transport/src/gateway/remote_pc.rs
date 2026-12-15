@@ -142,22 +142,33 @@ impl State {
             remote: true,
         }))
     }
+    pub(super) async fn group_devices(&self, id: &Identity) -> Result<Vec<(String, String)>> {
+        let current = self.issuer(id).await?;
+        let mut members = current.devices.clone();
+        let group = member_tag(&current.member);
+        for seat in self.seats().await? {
+            if seat.member == group
+                && current
+                    .devices
+                    .iter()
+                    .any(|(parent, hash)| parent == &seat.parent && hash == &seat.issuer)
+                && !members.iter().any(|(device, _)| device == &seat.device)
+            {
+                members.push((seat.device, seat.digest));
+            }
+        }
+        Ok(members)
+    }
     pub(super) async fn remote_scope(&self, id: &Identity) -> Result<Response> {
         let group = member_tag(&id.member);
         let mut eligible = vec![];
         if !id.remote {
-            let current = self.issuer(id).await?;
-            eligible.extend(current.devices.iter().map(|(name, _)| name.clone()));
-            for seat in self.seats().await? {
-                if seat.member == group
-                    && current
-                        .devices
-                        .iter()
-                        .any(|(parent, hash)| parent == &seat.parent && hash == &seat.issuer)
-                {
-                    eligible.push(seat.device)
-                }
-            }
+            eligible.extend(
+                self.group_devices(id)
+                    .await?
+                    .into_iter()
+                    .map(|(name, _)| name),
+            );
         }
         Ok(response(
             json!({"scope":group,"device":id.device,"can_enroll":!id.remote,"devices":eligible}),

@@ -1,6 +1,6 @@
 [package]
 name = "caveman-runtime"
-version = "2.0.0-alpha.4"
+version = "2.0.0-personal.1"
 edition = "2024"
 license = "MIT"
 

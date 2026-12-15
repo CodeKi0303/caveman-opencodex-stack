@@ -18,11 +18,15 @@ use std::{
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
+pub mod diagnostic;
 mod personal;
 pub mod remote_pc;
 mod settings;
 mod storage;
-pub use personal::{authorize_browser, follow_models, poll_models, portal_url};
+pub use personal::{
+    authorize_browser, follow_models, model_group, poll_models, portal_url, save_model_group,
+    sync_now,
+};
 pub use settings::{apply, apply_codex, is_applied, managed_codex_only, restore};
 const HEADER: &[u8; 8] = b"CAVEV2\x01\x00";
 const MAX_FILE: u64 = 128 * 1024;
@@ -323,13 +327,27 @@ pub fn import(
     fs::File::open(path)?
         .take(MAX_FILE + 1)
         .read_to_end(&mut b)?;
-    let mut p: Profile = serde_json::from_slice(&open(&b, password)?)
+    import_checked(&b, password, |p| {
+        ensure!(
+            p.mode != "forward" || approve_forward(&p.url),
+            "This profile forwards your Codex credentials. Import only a trusted profile with explicit consent."
+        );
+        Ok(())
+    })
+}
+
+/// Verify a newly issued, encrypted envelope against the inspected Pod before
+/// saving a credential. The callback must separately approve forwarding.
+pub fn import_checked(
+    b: &[u8],
+    password: &str,
+    verify: impl FnOnce(&Profile) -> Result<()>,
+) -> Result<Profile> {
+    ensure!(b.len() as u64 <= MAX_FILE, "Connection file too large");
+    let mut p: Profile = serde_json::from_slice(&open(b, password)?)
         .map_err(|_| anyhow::anyhow!("Invalid connection profile"))?;
     p.validate()?;
-    ensure!(
-        p.mode != "forward" || approve_forward(&p.url),
-        "This profile forwards your Codex credentials. Import only a trusted profile with explicit consent."
-    );
+    verify(&p)?;
     let _guard = lock(&root()?)?;
     ensure!(
         !is_applied()?,
@@ -566,6 +584,7 @@ fn api(p: &Profile, path: &str, limit: u64, body: Option<Value>) -> Result<Value
         .add_root_certificate(reqwest::Certificate::from_pem(p.ca_pem.as_bytes())?)
         .build()?;
     let url = format!("{}/v1/{path}", p.url);
+    let retry_read = body.is_none() || path == "codex/status";
     let request = if let Some(data) = body {
         c.post(url).json(&data)
     } else {
@@ -573,10 +592,18 @@ fn api(p: &Profile, path: &str, limit: u64, body: Option<Value>) -> Result<Value
     };
     let mut header = reqwest::header::HeaderValue::from_str(&p.key)?;
     header.set_sensitive(true);
-    let r = request
-        .header("x-caveman-gateway-key", header)
-        .send()?
-        .error_for_status()?;
+    let request = request.header("x-caveman-gateway-key", header);
+    // A just-started loopback relay can close the first TLS handshake. Keep
+    // the same pin and URL. Never replay an edit, enrollment or inference.
+    let retry = retry_read.then(|| request.try_clone()).flatten();
+    let r = match request.send() {
+        Err(error) if error.is_connect() && !error.is_timeout() && retry.is_some() => {
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            retry.context("Cannot replay read")?.send()?
+        }
+        result => result?,
+    }
+    .error_for_status()?;
     let mut b = vec![];
     r.take(limit + 1).read_to_end(&mut b)?;
     ensure!(b.len() as u64 <= limit, "Gateway response too large");
@@ -626,13 +653,13 @@ fn sync_catalog(p: &Profile, required: Option<&str>) -> Result<usize> {
             .all(|v| slugs.insert(v["slug"].as_str().unwrap().trim())),
         "Duplicate model in gateway catalog"
     );
-    if let Some(model) = required {
-        ensure!(
-            rows.iter().any(|r| r["slug"] == model
-                && !matches!(r["visibility"].as_str(), Some("hide" | "hidden"))),
-            "Selected model unavailable"
-        );
-    }
+    let available = required.is_none_or(|model| {
+        rows.iter().any(|r| {
+            r["slug"] == model
+                && r["supported_in_api"] != false
+                && !matches!(r["visibility"].as_str(), Some("hide" | "hidden"))
+        })
+    });
     let _guard = lock(&root()?)?;
     let live = load()?;
     ensure!(
@@ -644,6 +671,9 @@ fn sync_catalog(p: &Profile, required: Option<&str>) -> Result<usize> {
     if path.is_symlink() || !fs::read(&path).is_ok_and(|old| old == bytes) {
         atomic(&path, &bytes)?;
     }
+    // A removed model must also disappear from the cached catalog. Preserve
+    // the user's model choice until they explicitly select a replacement.
+    ensure!(available, "Selected model unavailable");
     Ok(count)
 }
 #[cfg(test)]

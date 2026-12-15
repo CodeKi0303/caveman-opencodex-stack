@@ -26,6 +26,10 @@ fn distributed(image: &str, id: &str) -> bool {
             "localhost/caveman-stack:v2.0.0-alpha.4",
             "0b4cf6247c961f7ffec11f233162d206233000244bf7eb6385dfb78667b349c0",
         ),
+        (
+            "localhost/caveman-stack:v2.0.0-personal.1",
+            "db34b776e7e0cb0fa9fa446f46d41d41ff276a64234c200285685af0d3318f1f",
+        ),
     ];
     KNOWN.contains(&(image, id))
 }

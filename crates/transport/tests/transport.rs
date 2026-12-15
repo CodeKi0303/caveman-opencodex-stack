@@ -1188,6 +1188,95 @@ async fn remote_pc_membership_is_not_admin_or_redelegatable() {
     assert_eq!(scope["can_enroll"], false);
     assert_eq!(scope["scope"], issued["scope"]);
     assert!(scope["devices"].as_array().unwrap().is_empty());
+    // A profile can change only its own user's personal default. A remote
+    // seat can consume it and acknowledge it, never enumerate or write it.
+    let personal = |key: &str, path: &str, data: Option<Value>| {
+        let url = format!("{}/v1/codex/{path}", f.remote);
+        let req = if let Some(v) = data {
+            f.client
+                .post(url)
+                .header("content-type", "application/json")
+                .body(v.to_string())
+        } else {
+            f.client.get(url)
+        };
+        req.header("x-caveman-gateway-key", key)
+    };
+    let change = json!({"model":"test","revision":0,"automatic":false,"sync_now":true});
+    for request in [
+        personal(&child, "group", None),
+        personal(&child, "group", Some(change.clone())),
+        personal(KEY, "group", Some(change.clone())).header("origin", "https://unrelated.invalid"),
+    ] {
+        assert_eq!(request.send().await.unwrap().status(), 403);
+    }
+    let mut forged = change.clone();
+    forged["member"] = json!("someone");
+    assert_eq!(
+        personal(KEY, "group", Some(forged))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let saved = value_only(
+        personal(KEY, "group", Some(change.clone()))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(
+        personal(KEY, "group", Some(change))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    let applied = value_only(personal(&child, "sync", None).send().await.unwrap()).await;
+    assert!(applied == saved && applied["automatic"] == false && applied["sync_now"] == true);
+    let legacy = value_only(personal(sibling, "preference", None).send().await.unwrap()).await;
+    assert_eq!(legacy, json!({"model":"test","revision":1}));
+    let outsider = value_only(personal(other, "group", None).send().await.unwrap()).await;
+    assert_eq!(outsider["preference"]["revision"], 0);
+    assert!(
+        outsider["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["device"] != *id)
+    );
+    let report =
+        json!({"revision":1,"state":"applied","platform":"linux","catalog":"5b".repeat(32)});
+    assert_eq!(
+        personal(&child, "status", Some(report))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let own = value_only(personal(sibling, "group", None).send().await.unwrap()).await;
+    assert!(
+        own["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["device"] == *id && r["state"] == "applied")
+    );
+    assert!(!own.to_string().contains(&child));
+    let invalid = json!({"model":"not-available","revision":1,"automatic":true,"sync_now":false});
+    assert_eq!(
+        personal(KEY, "group", Some(invalid))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
     for key in [KEY, sibling, other] {
         let binding = value_only(get(key).send().await.unwrap()).await;
         assert_eq!(

@@ -438,7 +438,7 @@ impl State {
             return json_response(
                 StatusCode::OK,
                 json!({"service":"caveman-lan-gateway",
-                "capabilities":{"personalModels":true,"remotePcEnrollment":true,"compressionSwitch":true,"catalogRefreshOnRead":true,"claudeMessages":true},
+                "capabilities":{"personalModels":true,"groupModelSync":true,"remotePcEnrollment":true,"compressionSwitch":true,"catalogRefreshOnRead":true,"claudeMessages":true},
                 "clientAuthMode":auth_mode(cfg.server_auth),"active_requests":self.active.count(),
                 "maintenance":self.maintenance().await}),
             );

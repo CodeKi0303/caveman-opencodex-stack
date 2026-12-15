@@ -40,7 +40,11 @@ mod lan;
 mod layout;
 mod live;
 mod local_bridge;
+mod models;
+use models::*;
 mod pc;
+mod pod;
+use pod::*;
 mod setup;
 #[cfg(test)]
 mod tests;
@@ -175,6 +179,14 @@ const MAINTENANCE: i32 = 24;
 const ISSUE_PAGE: i32 = 25;
 const TRANSFER: i32 = 26;
 const PERSONAL: i32 = 27;
+const MODEL_EDITOR: i32 = 571;
+const INCLUDE_CLAUDE: i32 = 572;
+const QUICK_CONNECT: i32 = 573;
+const PC_PROBE: i32 = 574;
+const PC_MODEL: i32 = 575;
+const LIVE_MODEL: i32 = 576;
+const MODEL_BACK: i32 = 567;
+const TO_MODELS: i32 = 568;
 const DELETE_PAGE: i32 = 28;
 const TO_DELETE: i32 = 464;
 const DELETE_DETAILS: i32 = 465;
@@ -256,6 +268,9 @@ const DOWNLOAD: i32 = 324;
 const ISSUE_MORE: i32 = 325;
 
 enum Next {
+    ModelGroup(models::Snapshot),
+    PodSummary(String),
+    ToolReady,
     Stay,
     Home,
     Checked(setup::Target, crate::bootstrap::Readiness),
@@ -356,18 +371,18 @@ fn primary_action(state: Status, applied: bool) -> (i32, &'static str, &'static 
             ),
         ),
         _ if !applied => (
-            APPLY,
-            t("연결 설정 적용", "Apply settings"),
+            APPLY_CODEX,
+            t("Codex만 연결", "Connect Codex"),
             t(
-                "서버가 준비되었습니다. 앱에 연결 설정을 적용하세요.",
-                "The server is ready. Apply the connection to your apps.",
+                "이 PC에서 Codex를 연결하세요. Claude는 앱별 설정에서 추가할 수 있습니다.",
+                "Connect Codex here. Add Claude from App settings.",
             ),
         ),
         _ => (
             RECONNECT,
             t("다시 연결", "Reconnect"),
             t(
-                "연결 설정이 적용되었습니다. 앱 관리에서 필요한 앱을 다시 여세요.",
+                "연결 설정이 적용되었습니다. 앱별 설정에서 필요한 앱을 다시 여세요.",
                 "Settings applied. Open Apps to restart the clients you need.",
             ),
         ),
@@ -390,13 +405,13 @@ fn status_line(h: HWND) {
         135,
         if access {
             t(
-                "관리 권한이 있습니다. 사용자 이름은 admin입니다.",
-                "Admin access enabled. Username: admin.",
+                "이 기기에서 원본 웹을 열어 계정과 모델을 변경할 수 있습니다.",
+                "This device can open the dashboard to edit accounts and models.",
             )
         } else {
             t(
-                "활성 연결에 관리 권한이 없습니다.",
-                "The active profile has no admin access.",
+                "활성 연결에 웹 편집 권한이 없습니다.",
+                "The active profile has no web access.",
             )
         },
     );
@@ -409,13 +424,13 @@ fn status_line(h: HWND) {
         DASHBOARD_ACCESS,
         if access {
             t(
-                "등록된 관리 권한으로 원본 대시보드를 엽니다.",
-                "Use this device's admin access.",
+                "이 기기에서 계정과 모델을 편집할 수 있습니다.",
+                "Use this device's web access.",
             )
         } else {
             t(
-                "관리 포트와 관리 권한이 있는 연결이 필요합니다.",
-                "A profile with an admin port and admin access is required.",
+                "웹 포트와 웹 편집 권한이 있는 연결이 필요합니다.",
+                "A profile with an web port and web access is required.",
             )
         },
     );
@@ -425,14 +440,14 @@ fn status_line(h: HWND) {
         PERSONAL_STATE,
         if !active {
             t(
-                "‘내 연결’에서 연결 파일을 가져오세요.",
+                "‘이 PC’에서 연결 파일을 가져오세요.",
                 "Import a profile in Connection.",
             )
         } else if state.local_failure() {
             local_bridge::guidance(state, applied)
         } else if !ready {
             t(
-                "앱 관리에서 브리지와 서버 연결을 확인하세요.",
+                "앱별 설정에서 브리지와 서버 연결을 확인하세요.",
                 "Check Bridge and the server in Apps.",
             )
         } else if !applied {
@@ -477,7 +492,7 @@ fn status_line(h: HWND) {
             )
         } else {
             t(
-                "내 연결에서 장치 파일을 먼저 가져오세요.",
+                "이 PC에서 장치 파일을 먼저 가져오세요.",
                 "Import a device file in Connection first.",
             )
         },
@@ -538,6 +553,9 @@ fn show_page(h: HWND, requested: i32) {
     };
     let previous = PAGE.load(Ordering::Relaxed);
     if previous != page {
+        if previous == DASH {
+            set(h, LIVE_MODEL, "");
+        }
         if matches!(previous, NETWORK_PAGE | OUTBOUND_PAGE)
             && !matches!(page, NETWORK_PAGE | OUTBOUND_PAGE)
         {
@@ -557,22 +575,47 @@ fn show_page(h: HWND, requested: i32) {
         if previous == ACCESS {
             set(h, CALLBACK, "");
         }
+        if previous == SHARED_PAGE {
+            set(h, SHARED_KEY, "");
+        }
     }
     if page == CLIENTS && previous != CLIENTS {
         pc::populate(h, vec![]);
     }
+    if page == APPS && previous != APPS {
+        check(
+            h,
+            INCLUDE_CLAUDE,
+            client::is_applied().unwrap_or(false) && !client::managed_codex_only().unwrap_or(true),
+        );
+    }
+    if previous != page && (previous == MODEL_EDITOR || page == MODEL_EDITOR) {
+        models::render(h, None);
+    }
     layout::present(h, page);
     let hint = match page {
+        POD_HUB if setup::legacy_control() => t(
+            "이전 Linux 도구를 사용 중입니다. ‘도구 갱신’으로 해당 계정의 cavectl만 업데이트하세요.",
+            "Choose Update tool to replace only the current login's older cavectl.",
+        ),
+        POD_HUB => t(
+            "개인 Pod에서만 로그인하세요. 이 Pod에 등록된 기기들이 계정을 사용할 수 있습니다.",
+            "Sign in only to a personal Pod. Its registered devices may use the account.",
+        ),
+        SHARED_PAGE => t(
+            "같은 모델 API 주소를 각 Pod에 등록합니다. 키가 필요한 경우 해당 사용자에게 발급된 키를 입력하세요.",
+            "Register the same endpoint in each Pod. Use each person's own key when required.",
+        ),
         CONNECT => t(
             "처음 사용한다면 연결할 앱을 설치해 한 번 실행하세요. 서버를 직접 운영할 때만 서버 준비가 필요합니다.",
-            "Install and open your apps once. Only the server administrator needs to run Server setup.",
+            "Install and open your apps once. Use SSH setup if you need a server.",
         ),
         REMOTE => t(
             "서버의 호스트 키는 Windows OpenSSH에서 미리 확인하고 등록해 주세요. 연결 확인은 서버를 변경하지 않습니다.",
             "Verify and register the host key first in Windows OpenSSH. This check is read-only.",
         ),
         PERSONAL => t(
-            "저장 후 각 PC의 모델 목록을 동기화하세요. 대시보드는 제어창을 닫으면 종료됩니다.",
+            "내 기본 모델과 자동 동기화를 선택할 수 있습니다. 원본 웹은 제어창을 닫으면 종료됩니다.",
             "After saving, sync each PC's catalog. Closing Control Room ends dashboard access.",
         ),
         PREPARE => setup::prep_hint(),
@@ -594,7 +637,7 @@ fn show_page(h: HWND, requested: i32) {
             "Only this login's Caveman v2 Pods are listed. Sign in as the owner to see a different account's servers.",
         ),
         NEW_POD if setup::count() == Some(0) => t(
-            "이름과 LAN IP를 확인하세요. 일반 포트는 빈 번호를 자동 선택합니다. 관리 화면은 기본으로 꺼져 있습니다.",
+            "OpenCodex · Caveman · Codex CLI를 함께 준비합니다. 웹 화면이 필요하면 웹 자동을 선택하세요.",
             "Check the name and LAN IP. A free gateway port is selected automatically. The dashboard is off by default.",
         ),
         NEW_POD => t(
@@ -607,7 +650,7 @@ fn show_page(h: HWND, requested: i32) {
             "Revoking access prevents that device from using this server.",
         ),
         MAINTENANCE => t(
-            "이미지를 비워 두면 ZIP에 포함된 버전으로 업데이트합니다. 기존 상태를 백업하고 이 Pod를 재시작합니다.",
+            "OpenCodex · Caveman · Codex CLI를 한 이미지로 교체합니다. 백업 후 이 Pod만 다시 시작합니다.",
             "Leave the image blank to update from this ZIP. This backs up and restarts the selected Pod.",
         ),
         SAVED => t(
@@ -615,7 +658,7 @@ fn show_page(h: HWND, requested: i32) {
             "After importing a profile, select it here to switch servers.",
         ),
         CLIENTS => t(
-            "대상 PC의 로그인 권한만 필요합니다. 원격 PC에 서버 관리자 권한이나 이 PC의 인증 정보를 복사하지 않습니다.",
+            "원격 PC에는 별도 기기를 등록합니다. 이 PC의 로그인과 웹 편집 권한은 복사하지 않습니다.",
             "Use your login on the destination. The new PC receives its own non-admin device access.",
         ),
         _ => t(
@@ -696,6 +739,12 @@ fn finished(h: HWND) {
     match result {
         Ok((notice, step)) => {
             match step {
+                Next::ModelGroup(snapshot) => models::render(h, Some(snapshot)),
+                Next::PodSummary(value) => set(h, HUB_STATE, &value),
+                Next::ToolReady => {
+                    setup::control_updated();
+                    pod::prepare(h);
+                }
                 Next::Stay => {}
                 Next::Home => show_page(h, LOCAL),
                 Next::Checked(target, state) => setup::inspected(h, target, state),
@@ -782,7 +831,7 @@ fn apply_active(codex_only: bool) -> Result<String> {
         p.name,
         t("개 모델", "models"),
         t(
-            "앱 관리에서 다시 열 앱을 선택하세요.",
+            "앱별 설정에서 다시 열 앱을 선택하세요.",
             "Select apps to restart when ready."
         )
     ))
@@ -955,7 +1004,7 @@ fn administer(h: HWND, action: Action) -> Result<()> {
     if !matches!(action, Install | List | Status | HostStatus | Devices) {
         let explanation = match action {
             Start if update_controller => t(
-                "이 계정의 설치 기록을 확인하고 관리 도구 cavectl을 먼저 갱신합니다. 기존 Pod의 서비스가 생성되지 않았다면 호환 설정으로 복구하고 시작합니다. 주소와 저장된 데이터는 유지됩니다.",
+                "이 계정의 설치 기록을 확인하고 설치 도구 cavectl을 먼저 갱신합니다. 기존 Pod의 서비스가 생성되지 않았다면 호환 설정으로 복구하고 시작합니다. 주소와 저장된 데이터는 유지됩니다.",
                 "Verify this account’s installation receipt and update cavectl. Recreate a missing service from the verified registration before starting it. Addresses and data are preserved.",
             ),
             Start
@@ -971,7 +1020,15 @@ fn administer(h: HWND, action: Action) -> Result<()> {
                 "Linux 호스트의 기존 Codex CLI를 변경합니다. Windows 앱과 Pod에는 영향이 없습니다.",
                 "Changes the existing Codex CLI on the Linux host. Windows apps and the Pod are unaffected.",
             ),
-            Update | Rollback | Stop | Restart => t(
+            Rollback => t(
+                "이 Pod의 이전 이미지와 상태를 복구합니다. 백업 시점의 로그인과 공급자 설정도 돌아올 수 있습니다. 복구 후 계정과 모델을 다시 확인하세요.",
+                "Restore this Pod's previous image and state. Check account and model access afterwards, as older credentials may be restored.",
+            ),
+            Update => t(
+                "진행 중인 요청이 끝나면 백업 후 이 Pod만 다시 시작합니다. 기기별 CLI는 그대로 유지합니다. 이후 구성과 모델 동기화를 확인하세요.",
+                "Wait for active requests, back up and restart this Pod only. Check model sync afterwards. Device CLIs stay unchanged.",
+            ),
+            Stop | Restart => t(
                 "이 Pod를 사용하는 다른 PC의 작업이 중단될 수 있습니다.",
                 "This can interrupt work on every PC using this Pod.",
             ),
@@ -1028,11 +1085,43 @@ fn action(h: HWND, id: i32) -> Result<()> {
         return Ok(());
     }
     match id {
+        POD_HUB | SHOW_COMPONENTS | HUB_LOGIN | HUB_LOGOUT | HUB_UPDATE | HUB_SHARED | HUB_TEST
+        | HUB_UPGRADE | SHARED_TEST | SHARED_ADD | SHARED_BACK | SHARED_OPEN | HUB_BACK
+        | SHARED_HTTP | SHARED_RESPONSES => pod::handle(h, id)?,
         LOCAL | SAVED | APPS | CLIENTS | PERSONAL => show_page(h, id),
+        TO_MODELS => {
+            show_page(h, MODEL_EDITOR);
+            models::action(h, LOAD_MODELS)?;
+        }
+        MODEL_BACK => show_page(h, PERSONAL),
+        LOAD_MODELS | MODEL_AUTO | MODEL_SAVE | MODEL_PUSH => models::action(h, id)?,
         TO_PERSONAL => show_page(h, PERSONAL),
         WEB_OPEN => open_admin(h, false)?,
         WINDOWS_CLI | WINDOWS_UPDATE => win_cli::action(h, id == WINDOWS_UPDATE)?,
-        DASHBOARD_SYNC => action(h, SYNC)?,
+        DASHBOARD_SYNC => job(h, || {
+            let p = client::load()?;
+            if !client::is_applied()? {
+                let n = client::sync(&p)?;
+                return Ok(format!(
+                    "{} {n} · {}",
+                    t("모델", "Models"),
+                    t(
+                        "목록만 갱신됨 · Codex 연결 전",
+                        "Catalog only · Codex not connected"
+                    )
+                ));
+            }
+            let result = client::sync_now(&p).context(t(
+                "설정 동기화에 실패했습니다. Pod 연결을 확인하세요.",
+                "Check Pod connectivity.",
+            ))?;
+            ensure!(result == "applied", "{}", models::state(result));
+            Ok(t(
+                "설정과 목록을 확인했습니다. 새 Codex 세션에서 사용하세요.",
+                "Settings and catalog verified. Use a new Codex session.",
+            )
+            .into())
+        }),
         APPLY_CODEX => task(
             h,
             t("Codex에 연결 중입니다.", "Connecting Codex."),
@@ -1045,9 +1134,9 @@ fn action(h: HWND, id: i32) -> Result<()> {
         TO_SETUP => show_page(h, REMOTE),
         AUTO_ADMIN => set(h, ADMIN_PORT, t("자동", "auto")),
         PORT_FALLBACK | DELETE_IMAGE => {}
-        TO_NETWORK | NET_BACK | NET_CHECK_SERVICE | NET_CHECK_ADMIN | NET_RETRY | NET_ISSUE
-        | NET_ALLOW | NET_REVOKE | NET_EGRESS | NET_LIVE | OUT_ALLOW | OUT_REVOKE | OUT_BACK
-        | OUT_RETRY => lan::handle(h, id)?,
+        QUICK_CONNECT | TO_NETWORK | NET_BACK | NET_CHECK_SERVICE | NET_CHECK_ADMIN | NET_RETRY
+        | NET_ISSUE | NET_ALLOW | NET_REVOKE | NET_EGRESS | NET_LIVE | OUT_ALLOW | OUT_REVOKE
+        | OUT_BACK | OUT_RETRY => lan::handle(h, id)?,
         LIVE_ACTIVE => live::active(h)?,
         UPDATE_ISSUER | ISSUE | ISSUE_PAGE | PODS | REMOTE | SSH_CONNECT | RESUME_SETUP
         | PREP_INSTALL | RECHECK | EDIT_TARGET | REFRESH_PODS | REFRESH_NEW | TO_ISSUE
@@ -1055,7 +1144,7 @@ fn action(h: HWND, id: i32) -> Result<()> {
         | BACK_ACCESS | DOWNLOAD | ISSUE_MORE | TO_DELETE | DELETE_CANCEL | DELETE_CONFIRM => {
             setup::handle(h, id)?
         }
-        SCAN..=PC_DIRECT => pc::action(h, id)?,
+        SCAN..=PC_DIRECT | PC_PROBE => pc::action(h, id)?,
         RELEASES => open_browser(
             h,
             "https://github.com/CodeKi0303/caveman-opencodex-stack/releases",
@@ -1099,8 +1188,8 @@ fn action(h: HWND, id: i32) -> Result<()> {
                 && !confirm(
                     h,
                     t(
-                        "현재 앱 설정을 먼저 복원한 뒤 모든 앱의 서버를 전환할까요?",
-                        "Restore current settings and switch all apps to the selected server?",
+                        "현재 설정을 복원한 뒤 선택한 앱을 새 서버로 연결할까요?",
+                        "Restore current settings and switch the selected apps?",
                     ),
                 )
             {
@@ -1119,7 +1208,11 @@ fn action(h: HWND, id: i32) -> Result<()> {
             }
             set(h, PASSWORD, "");
             let owner = h as usize;
-            let codex_only = checked(h, CODEX_ONLY);
+            let codex_only = if id == IMPORT {
+                checked(h, CODEX_ONLY)
+            } else {
+                !client::is_applied()? || client::managed_codex_only()?
+            };
             task(
                 h,
                 t(
@@ -1210,8 +1303,8 @@ fn action(h: HWND, id: i32) -> Result<()> {
                 &format!(
                     "{name}\n\n{}",
                     t(
-                        "이 PC에서만 장치 자격 증명을 삭제할까요? 서버 권한은 서버 관리에서 취소하세요.",
-                        "Remove credentials on this PC? Revoke server access separately in Server admin."
+                        "이 PC에서만 장치 자격 증명을 삭제할까요? 서버 권한은 내 Pod에서 취소하세요.",
+                        "Remove credentials on this PC? Revoke server access separately in My Pods."
                     )
                 ),
             ) {
@@ -1238,35 +1331,38 @@ fn action(h: HWND, id: i32) -> Result<()> {
                 t("브리지 상태를 확인하고 있습니다.", "Checking Bridge…"),
             );
         }
-        APPLY => task(
-            h,
-            t("연결을 적용하고 있습니다.", "Applying settings."),
-            || Ok((apply_active(false)?, Next::Home)),
-        ),
-        SYNC => job(h, || {
-            let count = client::sync(&client::load()?)?;
-            Ok(format!(
-                "{count} {}",
-                t("개 모델을 동기화했습니다.", "models synchronized.")
-            ))
-        }),
+        INCLUDE_CLAUDE => {}
+        APPLY => {
+            let include = checked(h, INCLUDE_CLAUDE);
+            let info = if include {
+                t(
+                    "이 PC의 Codex와 감지된 Claude 앱을 연결할까요?",
+                    "Connect Codex and detected Claude apps on this PC?",
+                )
+            } else {
+                t(
+                    "Codex만 연결할까요? 연결한 Claude 앱은 원래 설정으로 복원합니다.",
+                    "Connect only Codex and restore managed Claude apps?",
+                )
+            };
+            if confirm(h, info) {
+                task(
+                    h,
+                    t("연결을 적용하고 있습니다.", "Applying app settings."),
+                    move || Ok((apply_active(!include)?, Next::Home)),
+                );
+            }
+        }
+        SYNC => action(h, DASHBOARD_SYNC)?,
         RESTORE => {
             if confirm(
                 h,
                 t(
-                    "이 PC의 기존 앱 설정을 복원할까요?",
-                    "Restore original app settings on this PC?",
+                    "이 PC의 앱 설정을 복원하고 이 연결의 브리지를 중지할까요? 다른 기기와 등록 정보는 유지됩니다.",
+                    "Restore this PC's apps and stop its verified Bridge? Registration and other devices stay unchanged.",
                 ),
             ) {
-                job(h, || {
-                    client::restore()?;
-                    let _ = send(RELOAD);
-                    Ok(t(
-                        "복원했습니다. 필요한 앱만 다시 시작하세요.",
-                        "Settings restored. Restart the apps you need.",
-                    )
-                    .into())
-                });
+                job(h, local_bridge::disconnect);
             }
         }
         RESTART => {
@@ -1341,6 +1437,12 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
                 && (w & 0xffff) as i32 == ISSUE_DEVICE =>
         {
             setup::suggest_path(h)
+        }
+        WM_COMMAND if (w >> 16) as u32 == EN_CHANGE && (w & 0xffff) as i32 == SHARED_URL => {
+            set(h, SHARED_KEY, "");
+        }
+        WM_COMMAND if (w >> 16) as u32 == CBN_SELCHANGE && (w & 0xffff) as i32 == CHOOSE_MODEL => {
+            models::selection(h)
         }
         WM_COMMAND if (w >> 16) as u32 == LBN_SELCHANGE && (w & 0xffff) as i32 == POD => {
             setup::update_selection(h);
@@ -1473,8 +1575,8 @@ pub fn run() {
 fn open_admin(h: HWND, copy: bool) -> Result<()> {
     let mut profile = client::load()?;
     let unavailable = t(
-        "이 연결에 관리 권한이 없습니다. 관리 포트와 장치 권한을 확인하세요.",
-        "Admin access unavailable. Check the admin port and this device's permissions.",
+        "이 연결에 웹 편집 권한이 없습니다. 웹 포트와 장치 권한을 확인하세요.",
+        "Web access unavailable. Check the web port and this device's permissions.",
     );
     let secret = Zeroizing::new(profile.admin_key.take().context(unavailable)?);
     ensure!(
@@ -1490,7 +1592,7 @@ fn open_admin(h: HWND, copy: bool) -> Result<()> {
                 "{}\n{url}\n\n{}",
                 profile.name,
                 t(
-                    "이 장치의 관리 암호를 클립보드에 복사할까요? 다른 앱에서도 읽을 수 있습니다. 브라우저에서 서버 인증서를 확인한 후 사용자 admin으로 로그인하세요.",
+                    "이 장치의 웹 암호를 클립보드에 복사할까요? 다른 앱에서도 읽을 수 있습니다. 브라우저에서 서버 인증서를 확인한 후 사용자 admin으로 로그인하세요.",
                     "Copy this device's admin password? Other apps may read the clipboard. Verify the browser certificate before signing in as admin."
                 )
             ),
@@ -1511,8 +1613,8 @@ fn open_admin(h: HWND, copy: bool) -> Result<()> {
         feedback(
             h,
             t(
-                "OpenCodex 대시보드를 열었습니다. 관리 권한은 이 창에만 사용됩니다.",
-                "Opening the OpenCodex dashboard with this device's admin access.",
+                "OpenCodex 대시보드를 열었습니다. 웹 연결은 이 창이 열려 있는 동안 유지됩니다.",
+                "Opening the OpenCodex dashboard with this device's web access.",
             ),
             false,
         );

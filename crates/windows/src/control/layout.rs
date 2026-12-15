@@ -8,9 +8,7 @@ pub(super) const HEIGHT: i32 = 648;
 const RAIL: i32 = 196;
 const LEFT: i32 = 232;
 const FULL: i32 = 648;
-const NAV: [i32; 8] = [
-    LOCAL, SAVED, APPS, CLIENTS, PERSONAL, REMOTE, PODS, ISSUE_PAGE,
-];
+const NAV: [i32; 8] = [LOCAL, SAVED, APPS, CLIENTS, PERSONAL, REMOTE, PODS, POD_HUB];
 
 const fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | g << 8 | b << 16
@@ -106,7 +104,7 @@ impl Form {
         );
     }
     fn edit(&self, id: i32, x: i32, y: i32, w: i32, hint: &str) {
-        let mask = if matches!(id, PASSWORD | CALLBACK | ISSUE_PASS) {
+        let mask = if matches!(id, PASSWORD | CALLBACK | ISSUE_PASS | SHARED_KEY) {
             ES_PASSWORD
         } else {
             0
@@ -125,6 +123,9 @@ impl Form {
                 match id {
                     PASSWORD | ISSUE_PASS => 0, // Native single-line edit maximum.
                     CALLBACK => 8192,
+                    SHARED_KEY => 4096,
+                    SHARED_URL => 512,
+                    HUB_MODEL | SHARED_MODEL | LIVE_MODEL | PC_MODEL => 128,
                     _ => 1024,
                 },
                 0,
@@ -150,16 +151,22 @@ impl Form {
         self.page = 0;
         self.add(TITLE, "STATIC", "Caveman", [22, 22, 164, 37], SS_NOPREFIX);
         self.add(STATE, "STATIC", "", [23, 64, 166, 50], SS_NOPREFIX);
-        self.label(40, 24, 122, 154, t("사용자", "USER"));
-        self.button(LOCAL, 12, 148, 172, t("내 연결", "Connection"));
-        self.button(SAVED, 12, 191, 172, t("저장된 연결", "Profiles"));
-        self.button(APPS, 12, 234, 172, t("앱 관리", "Apps"));
-        self.button(CLIENTS, 12, 277, 172, t("원격 PC", "Remote PC"));
-        self.button(PERSONAL, 12, 320, 172, t("OpenCodex", "OpenCodex"));
-        self.label(41, 24, 368, 154, t("관리자", "ADMINISTRATION"));
-        self.button(REMOTE, 12, 394, 172, t("서버 준비", "Server setup"));
-        self.button(PODS, 12, 437, 172, t("서버 관리", "Manage Pods"));
-        self.button(ISSUE_PAGE, 12, 480, 172, t("장치 발급", "Issue device"));
+        self.label(40, 24, 122, 154, t("내 기기", "MY DEVICES"));
+        self.button(LOCAL, 12, 148, 172, t("이 PC", "This PC"));
+        self.button(CLIENTS, 12, 191, 172, t("원격 PC", "Remote PC"));
+        self.button(PERSONAL, 12, 234, 172, t("모델 및 동기화", "Models & sync"));
+        self.button(APPS, 12, 277, 172, t("앱별 설정", "App settings"));
+        self.button(SAVED, 12, 320, 172, t("저장된 연결", "Profiles"));
+        self.label(41, 24, 368, 154, t("내 서버", "MY SERVER"));
+        self.button(REMOTE, 12, 394, 172, t("SSH로 준비", "Set up via SSH"));
+        self.button(PODS, 12, 437, 172, t("내 Pod", "My Pods"));
+        self.button(
+            POD_HUB,
+            12,
+            480,
+            172,
+            t("Pod 구성·업데이트", "Pod & updates"),
+        );
         self.button(RELEASES, 12, 546, 172, t("릴리스 보기", "Releases"));
         self.button(LANG, 12, 589, 172, t("English", "한국어"));
         self.add(HEADER, "STATIC", "", [LEFT, 28, FULL, 40], SS_NOPREFIX);
@@ -176,6 +183,156 @@ impl Form {
         self.server();
         self.devices();
         self.extras();
+        self.pod_tools();
+    }
+    fn pod_tools(&mut self) {
+        self.page = POD_HUB;
+        self.label(
+            551,
+            LEFT,
+            136,
+            FULL,
+            t(
+                "설치 버전과 인증 상태",
+                "Installed versions and authentication",
+            ),
+        );
+        self.add(HUB_STATE, "STATIC", "", [LEFT, 168, FULL, 51], SS_NOPREFIX);
+        self.button(
+            SHOW_COMPONENTS,
+            LEFT,
+            225,
+            160,
+            t("구성 확인", "Check status"),
+        );
+        self.button(
+            HUB_LOGIN,
+            402,
+            225,
+            161,
+            t("Codex 로그인", "Sign in to Codex"),
+        );
+        self.button(HUB_LOGOUT, 573, 225, 135, t("로그아웃", "Sign out"));
+        self.button(HUB_UPGRADE, 718, 225, 162, t("도구 갱신", "Update tool"));
+        self.label(
+            552,
+            LEFT,
+            285,
+            FULL,
+            t(
+                "Pod 안에서 응답 검사  ·  Codex 공급자 openai",
+                "Pod response test  ·  Codex provider openai",
+            ),
+        );
+        self.edit(
+            HUB_MODEL,
+            LEFT,
+            317,
+            439,
+            t(
+                "모델 ID 또는 caveman-local/모델ID",
+                "Model ID or caveman-local/model-id",
+            ),
+        );
+        self.button(
+            HUB_TEST,
+            682,
+            314,
+            198,
+            t("실제 요청 검사…", "Test response…"),
+        );
+        self.button(
+            HUB_SHARED,
+            LEFT,
+            379,
+            310,
+            t("공유 로컬 모델 연결", "Connect shared model"),
+        );
+        self.button(
+            HUB_UPDATE,
+            555,
+            379,
+            325,
+            t("구성 업데이트 및 복구", "Update or recover Pod"),
+        );
+        self.button(HUB_BACK, LEFT, 441, 174, t("Pod 목록", "My Pods"));
+
+        self.page = SHARED_PAGE;
+        self.label(
+            553,
+            LEFT,
+            134,
+            FULL,
+            t(
+                "OpenAI 호환 API 주소  ·  Pod에서 접근 가능한 주소",
+                "OpenAI-compatible base URL reachable from the Pod",
+            ),
+        );
+        self.edit(SHARED_URL, LEFT, 163, FULL, "https://models.example.org/v1");
+        self.label(
+            554,
+            LEFT,
+            209,
+            315,
+            t("이 사용자의 API 키  ·  선택", "Your API key  ·  optional"),
+        );
+        self.label(
+            555,
+            568,
+            209,
+            312,
+            t("모델 ID  ·  선택", "Model ID  ·  optional"),
+        );
+        self.edit(
+            SHARED_KEY,
+            LEFT,
+            237,
+            319,
+            t("필요할 때만 입력", "Only when needed"),
+        );
+        self.edit(
+            SHARED_MODEL,
+            568,
+            237,
+            312,
+            t("비우면 전체 목록 확인", "Blank to list all"),
+        );
+        self.check(
+            SHARED_RESPONSES,
+            LEFT,
+            282,
+            FULL,
+            t(
+                "Responses API 사용  ·  기본값은 Chat Completions",
+                "Use Responses API instead of Chat Completions",
+            ),
+        );
+        self.check(
+            SHARED_HTTP,
+            LEFT,
+            315,
+            FULL,
+            t(
+                "신뢰한 사설망의 HTTP 허용  ·  암호화되지 않음",
+                "Allow unencrypted HTTP on a trusted private network",
+            ),
+        );
+        self.body(556,355,t("모델은 caveman-local/모델ID로 추가됩니다. 기기의 openai 설정과 Pod의 OpenAI 로그인은 유지됩니다.","Local models use caveman-local/model-id. Keep Codex on openai and preserve Pod login."));
+        self.button(SHARED_BACK, LEFT, 427, 180, t("Pod 구성", "Back to Pod"));
+        self.button(
+            SHARED_TEST,
+            424,
+            427,
+            207,
+            t("목록 확인…", "Check catalog…"),
+        );
+        self.button(
+            SHARED_ADD,
+            643,
+            427,
+            237,
+            t("이 Pod에 연결…", "Connect to this Pod…"),
+        );
     }
 
     fn connection(&mut self) {
@@ -233,8 +390,8 @@ impl Form {
             436,
             422,
             t(
-                "관리자에게 요청하거나 직접 서버를 준비하세요.",
-                "Ask your administrator or set up a server.",
+                "내 서버를 SSH로 준비하거나 연결 파일을 받으세요.",
+                "Get a device file or prepare your own server.",
             ),
         );
         self.button(
@@ -246,7 +403,16 @@ impl Form {
         );
 
         self.page = DASH;
-        self.label(413, LEFT, 138, 372, t("사용 중인 연결", "Active profile"));
+        self.edit(
+            LIVE_MODEL,
+            LEFT,
+            133,
+            398,
+            t(
+                "검사할 모델 ID · 비우면 현재 기본값",
+                "Test model ID or current default",
+            ),
+        );
         self.button(
             LIVE_ACTIVE,
             644,
@@ -258,7 +424,7 @@ impl Form {
         self.body(NEXT_STEP, 233, "");
         self.button(PRIMARY, LEFT, 288, 216, "");
         self.button(SYNC, 460, 288, 188, t("모델 동기화", "Sync models"));
-        self.button(TO_APPS, 660, 288, 220, t("앱 관리", "Manage apps"));
+        self.button(TO_APPS, 660, 288, 220, t("앱별 설정", "Manage apps"));
         self.check(
             COMPRESS,
             LEFT,
@@ -285,7 +451,13 @@ impl Form {
         );
         self.button(TO_SAVED, 460, 426, 188, t("서버 전환", "Switch profile"));
 
-        self.button(TO_PERSONAL, 660, 426, 220, t("OpenCodex", "OpenCodex"));
+        self.button(
+            TO_PERSONAL,
+            660,
+            426,
+            220,
+            t("모델 및 동기화", "Models & sync"),
+        );
 
         self.page = PERSONAL;
         self.label(
@@ -293,7 +465,7 @@ impl Form {
             LEFT,
             138,
             FULL,
-            t("OpenCodex 관리 대시보드", "OpenCodex admin dashboard"),
+            t("OpenCodex 대시보드", "OpenCodex dashboard"),
         );
         self.add(
             DASHBOARD_ACCESS,
@@ -324,13 +496,19 @@ impl Form {
             238,
             t("Codex만 연결", "Connect Codex only"),
         );
-        self.label(452, LEFT, 351, FULL, t("모델 카탈로그", "Model catalog"));
+        self.label(
+            452,
+            LEFT,
+            342,
+            FULL,
+            t("내 모델과 기기별 반영 상태", "My models and device status"),
+        );
         self.add(
             453,
             "STATIC",
             t(
-                "관리 화면에서 저장한 최신 모델 목록을 이 PC에 반영합니다.",
-                "Refresh this PC from the gateway's current catalog.",
+                "원본 웹에서 바꾼 모델 목록과 설정을 이 PC에 반영합니다.",
+                "Apply the latest model catalog and preference on this PC.",
             ),
             [LEFT, 385, 396, 56],
             SS_NOPREFIX,
@@ -340,18 +518,60 @@ impl Form {
             642,
             381,
             238,
-            t("모델 동기화", "Sync models"),
+            t("이 PC 동기화", "Sync this PC"),
+        );
+        self.button(
+            TO_MODELS,
+            LEFT,
+            449,
+            310,
+            t("기본 모델 및 동기화", "Model & device sync"),
+        );
+        self.button(
+            SHARED_OPEN,
+            555,
+            449,
+            325,
+            t("공유 모델 연결 · SSH", "Shared model via SSH"),
+        );
+        self.page = MODEL_EDITOR;
+        self.label(569, LEFT, 133, FULL, t("내 기본 모델", "My default model"));
+        self.combo(CHOOSE_MODEL, LEFT, 164, 455);
+        self.button(LOAD_MODELS, 700, 160, 180, t("목록 확인", "Load models"));
+        self.label(MODEL_DETAILS, LEFT, 207, FULL, "");
+        self.check(
+            MODEL_AUTO,
+            LEFT,
+            246,
+            320,
+            t("내 기기 자동 동기화", "Auto-sync my devices"),
+        );
+        self.button(MODEL_SAVE, 557, 239, 151, t("변경 저장…", "Save…"));
+        self.button(
+            MODEL_PUSH,
+            718,
+            239,
+            162,
+            t("지금 모두 동기화", "Sync all now"),
         );
         self.label(
-            454,
+            570,
             LEFT,
-            462,
+            298,
             FULL,
             t(
-                "사용자 메뉴의 ‘원격 PC’에서 각 기기의 연결과 압축을 관리하세요.",
-                "Manage each machine under User → Remote PC.",
+                "내 기기의 최근 보고  ·  설정 파일 기준",
+                "Latest device reports  ·  settings files",
             ),
         );
+        self.add(
+            MODEL_STATES,
+            "EDIT",
+            "",
+            [LEFT, 328, FULL, 100],
+            WS_VSCROLL | WS_TABSTOP | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
+        );
+        self.button(MODEL_BACK, LEFT, 450, 186, t("돌아가기", "Back"));
 
         self.page = SAVED;
         self.label(
@@ -371,21 +591,21 @@ impl Form {
             210,
             t("연결 파일 가져오기", "Import a profile"),
         );
-        self.label(415, LEFT, 323, FULL, t("OpenCodex 관리", "OpenCodex admin"));
+        self.label(415, LEFT, 323, FULL, t("OpenCodex 웹", "OpenCodex web"));
         self.body(135, 359, "");
         self.button(
             ADMIN_OPEN,
             LEFT,
             419,
             246,
-            t("관리 화면 열기", "Open admin page"),
+            t("웹 화면 열기", "Open web page"),
         );
         self.button(
             ADMIN_COPY,
             490,
             419,
             224,
-            t("관리 암호 복사", "Copy password"),
+            t("웹 암호 복사", "Copy password"),
         );
 
         self.page = APPS;
@@ -393,8 +613,15 @@ impl Form {
             416,
             LEFT,
             133,
-            FULL,
-            t("이 PC의 Caveman 연결", "Caveman on this PC"),
+            275,
+            t("이 PC의 Codex 연결", "Codex on this PC"),
+        );
+        self.check(
+            INCLUDE_CLAUDE,
+            528,
+            127,
+            352,
+            t("Claude도 함께 연결", "Also connect Claude"),
         );
         self.add(APP_STATE, "STATIC", "", [LEFT, 163, FULL, 39], SS_NOPREFIX);
         self.button(APPLY, LEFT, 206, 200, t("연결 설정 적용", "Apply settings"));
@@ -533,7 +760,7 @@ impl Form {
             608,
             410,
             272,
-            t("관리 도구 설치", "Install management tools"),
+            t("설치 도구 설치", "Install management tools"),
         );
 
         self.page = PODS;
@@ -562,7 +789,7 @@ impl Form {
             LEFT,
             379,
             210,
-            t("장치 파일 발급", "Issue device file"),
+            t("연결 파일 발급", "Issue device file"),
         );
         self.button(
             TO_ACCESS,
@@ -571,13 +798,7 @@ impl Form {
             207,
             t("장치 및 로그인", "Devices and login"),
         );
-        self.button(
-            TO_MAINT,
-            673,
-            379,
-            207,
-            t("업데이트 및 롤백", "Updates & rollback"),
-        );
+        self.button(TO_MAINT, 673, 379, 207, t("구성 및 로그인", "Pod & login"));
         self.button(
             TO_NEW,
             LEFT,
@@ -612,7 +833,7 @@ impl Form {
             557,
             252,
             323,
-            t("관리 화면 허용", "Allow admin page"),
+            t("웹 화면 허용", "Allow web page"),
         );
         self.button(
             NET_ALLOW,
@@ -643,14 +864,15 @@ impl Form {
             t("실제 Codex 요청…", "Test Codex request…"),
         );
         self.body(NET_GUIDE, 384, "");
-        self.button(NET_BACK, LEFT, 442, 180, t("서버 목록", "Back to Pods"));
-        self.button(NET_RETRY, 424, 442, 180, t("다시 검사", "Check again"));
+        self.button(NET_BACK, LEFT, 442, 128, t("Pod 목록", "My Pods"));
+        self.button(NET_RETRY, 372, 442, 135, t("다시 검사", "Check again"));
+        self.button(NET_ISSUE, 519, 442, 154, t("파일 발급", "Issue file"));
         self.button(
-            NET_ISSUE,
-            616,
+            QUICK_CONNECT,
+            685,
             442,
-            264,
-            t("장치 파일 발급", "Issue device file"),
+            195,
+            t("이 PC 바로 연결…", "Connect this PC…"),
         );
 
         self.page = OUTBOUND_PAGE;
@@ -738,9 +960,9 @@ impl Form {
             t("일반 포트", "Gateway port"),
         );
         self.edit(GATEWAY_PORT, LEFT, 228, 142, t("자동 선택", "Automatic"));
-        self.label(427, 390, 202, 145, t("관리 포트", "Admin port"));
+        self.label(427, 390, 202, 145, t("웹 포트", "Web port"));
         self.edit(ADMIN_PORT, 390, 228, 142, t("사용 안 함", "Disabled"));
-        self.button(AUTO_ADMIN, 542, 225, 135, t("관리 자동", "Auto admin"));
+        self.button(AUTO_ADMIN, 542, 225, 135, t("웹 자동", "Auto web"));
         self.check(
             PORT_FALLBACK,
             693,
@@ -766,11 +988,11 @@ impl Form {
             343,
             FULL,
             t(
-                "이 서버로 앱 계정 인증 전달",
+                "각 기기에서 인증 전달  ·  해제 시 개인 Pod에서 Codex 로그인",
                 "Forward app credentials to this server",
             ),
         );
-        self.body(429,377,t("관리 화면이 필요하면 ‘관리 자동’을 누르거나 번호를 입력하세요. 관리 포트를 비우면 관리 화면은 열리지 않습니다.","Choose Auto admin or enter a number for the dashboard. Leave Admin port blank to keep it off."));
+        self.body(429,377,t("OpenCodex · Caveman · Codex CLI를 함께 설치합니다. 원본 웹을 쓰려면 웹 포트를 자동 선택하세요.","Includes OpenCodex, Caveman and Codex CLI. Choose Auto for web access."));
         self.button(BACK_NEW, LEFT, 429, 175, t("서버 목록", "Back to Pods"));
         self.button(
             REFRESH_NEW,
@@ -857,7 +1079,7 @@ impl Form {
             596,
             336,
             284,
-            t("관리 권한 포함", "Include admin access"),
+            t("원본 웹 편집 허용", "Allow web editing"),
         );
         self.button(BACK_ISSUE, LEFT, 426, 172, t("서버 목록", "Back to Pods"));
         self.button(
@@ -918,7 +1140,10 @@ impl Form {
             LEFT,
             265,
             FULL,
-            t("서버 계정 로그인", "Server account login"),
+            t(
+                "기기 코드 로그인이 제한될 때 · 브라우저 콜백",
+                "Browser callback login · if device codes are unavailable",
+            ),
         );
         self.button(222, LEFT, 300, 168, t("로그인 시작", "Start login"));
         self.edit(CALLBACK, 414, 303, 298, t("리디렉션 주소", "Redirect URL"));
@@ -933,7 +1158,10 @@ impl Form {
             LEFT,
             142,
             FULL,
-            t("Pod 서버 이미지", "Pod server image"),
+            t(
+                "동봉 버전 · OpenCodex 2.100.22 / Caveman 5.1.0 / Codex CLI 0.177.3",
+                "Bundle · OpenCodex 2.100.22 / Caveman 5.1.0 / Codex CLI 0.177.3",
+            ),
         );
         self.edit(
             IMAGE,
@@ -1007,7 +1235,10 @@ impl Form {
             LEFT,
             310,
             FULL,
-            t("Codex CLI와 모델 목록", "Codex CLI and models"),
+            t(
+                "Codex CLI 업데이트 및 모델 동기화",
+                "Codex CLI and model sync",
+            ),
         );
         self.edit(
             PC_VERSION,
@@ -1018,15 +1249,19 @@ impl Form {
         );
         self.button(PC_UPDATE, 511, 342, 179, t("CLI 업데이트", "Update CLI"));
         self.button(PC_SYNC, 702, 342, 178, t("모델 갱신", "Sync catalog"));
-        self.label(
-            487,
+        self.edit(
+            PC_MODEL,
             LEFT,
-            404,
-            FULL,
-            t(
-                "Caveman 요청 압축   ·   압축을 꺼도 OpenCodex 연결은 유지됩니다.",
-                "Request compression   ·   Turning it off keeps OpenCodex connected.",
-            ),
+            396,
+            410,
+            t("응답 검사에 사용할 모델 ID", "Model ID for a live check"),
+        );
+        self.button(
+            PC_PROBE,
+            655,
+            393,
+            225,
+            t("실제 응답 검사…", "Test response…"),
         );
         self.button(
             PC_COMPRESS,
@@ -1047,9 +1282,12 @@ impl Form {
 fn nav_for(page: i32) -> i32 {
     match page {
         CONNECT | DASH => LOCAL,
+        MODEL_EDITOR => PERSONAL,
         PREPARE => REMOTE,
-        NEW_POD | MAINTENANCE | ACCESS | DELETE_PAGE | NETWORK_PAGE | OUTBOUND_PAGE => PODS,
-        TRANSFER => ISSUE_PAGE,
+        MAINTENANCE | SHARED_PAGE => POD_HUB,
+        NEW_POD | ACCESS | DELETE_PAGE | NETWORK_PAGE | OUTBOUND_PAGE | ISSUE_PAGE | TRANSFER => {
+            PODS
+        }
         _ => page,
     }
 }
@@ -1058,13 +1296,13 @@ pub(super) fn present(h: HWND, page: i32) {
         CONNECT => (
             t("이 PC 연결", "Connect this PC"),
             t(
-                "관리자가 발급한 파일과 암호를 준비하세요. 일반 연결에는 SSH가 필요 없습니다.",
-                "Use the file and password from your administrator. An SSH login is optional.",
+                "연결 파일이 있으면 선택하세요. 서버가 없으면 SSH로 준비할 수 있습니다.",
+                "Choose a connection file or set up your own server over SSH.",
             ),
             PICK,
         ),
         DASH => (
-            t("연결 관리", "Connection overview"),
+            t("이 PC", "This PC"),
             t(
                 "이 PC의 모든 앱이 같은 서버를 사용합니다.",
                 "All apps on this PC share the active server.",
@@ -1072,10 +1310,10 @@ pub(super) fn present(h: HWND, page: i32) {
             PRIMARY,
         ),
         PERSONAL => (
-            t("OpenCodex", "OpenCodex"),
+            t("모델 및 동기화", "Models & sync"),
             t(
-                "서버의 관리자 화면에서 모델 게이트웨이를 편집합니다.",
-                "Edit the model gateway directly in the server's admin dashboard.",
+                "원본 OpenCodex에서 모델 사용 여부와 컨텍스트를 조절하고 내 기기에 반영합니다.",
+                "Manage models and context in OpenCodex, then sync your devices.",
             ),
             WEB_OPEN,
         ),
@@ -1088,7 +1326,7 @@ pub(super) fn present(h: HWND, page: i32) {
             PROFILES,
         ),
         APPS => (
-            t("앱 관리", "Manage apps"),
+            t("앱별 설정", "Manage apps"),
             t(
                 "연결 설정을 변경한 뒤 필요한 앱만 다시 열 수 있습니다.",
                 "After changing connection settings, reopen only the apps you need.",
@@ -1104,14 +1342,14 @@ pub(super) fn present(h: HWND, page: i32) {
             DEST,
         ),
         PREPARE => (
-            t("Linux 관리 도구", "Linux tools"),
+            t("Linux 설치 도구", "Linux tools"),
             t(
-                "2 / 4     관리 도구를 준비한 뒤 서버 인스턴스(Pod)를 확인합니다.",
+                "2 / 4     설치 도구를 준비한 뒤 내 Pod를 확인합니다.",
                 "2 / 4     Prepare management tools, then check your server instances (Pods).",
             ),
             RECHECK,
         ),
-        PODS => (t("서버 관리", "Manage Pods"), "", POD),
+        PODS => (t("내 Pod", "My Pods"), "", POD),
         OUTBOUND_PAGE => (
             t("Pod 외부 통신", "Pod outbound access"),
             "",
@@ -1151,7 +1389,7 @@ pub(super) fn present(h: HWND, page: i32) {
             POD_NAME,
         ),
         NEW_POD => (t("새 Pod 설치", "Install a new Pod"), "", POD_NAME),
-        ISSUE_PAGE => (t("장치 파일 발급", "Issue a device file"), "", ISSUE_DEVICE),
+        ISSUE_PAGE => (t("연결 파일 발급", "Issue a device file"), "", ISSUE_DEVICE),
         TRANSFER => (
             t("장치 파일 준비 완료", "Device file ready"),
             t(
@@ -1159,6 +1397,24 @@ pub(super) fn present(h: HWND, page: i32) {
                 "Save the file on this PC or deliver it to another device.",
             ),
             DOWNLOAD,
+        ),
+        MODEL_EDITOR => (
+            t("기본 모델 및 동기화", "Model & device sync"),
+            t(
+                "같은 사용자로 등록한 기기에만 적용합니다. 컨텍스트 크기와 추론 설정은 원본 OpenCodex에서 변경하세요.",
+                "Only your devices receive this selection. Set context and reasoning in OpenCodex.",
+            ),
+            CHOOSE_MODEL,
+        ),
+        POD_HUB => (
+            t("Pod 구성 및 업데이트", "Pod and updates"),
+            "",
+            SHOW_COMPONENTS,
+        ),
+        SHARED_PAGE => (
+            t("공유 로컬 모델 연결", "Connect shared model"),
+            "",
+            SHARED_URL,
         ),
         ACCESS => (t("장치 및 로그인", "Devices and login"), "", 220),
         MAINTENANCE => (t("서버 업데이트", "Server updates"), "", IMAGE),
@@ -1172,7 +1428,7 @@ pub(super) fn present(h: HWND, page: i32) {
                     .map(|p| format!("{}    ·    {}", p.name, p.url))
                     .unwrap_or_else(|| {
                         t(
-                            "‘내 연결’에서 먼저 장치를 연결하세요.",
+                            "‘이 PC’에서 먼저 장치를 연결하세요.",
                             "Connect your device under Connection first.",
                         )
                         .into()
@@ -1199,7 +1455,7 @@ pub(super) fn present(h: HWND, page: i32) {
                     h,
                     POD_CAPTION,
                     t(
-                        &format!("서버 인스턴스 (Pod)    ·    {count}개"),
+                        &format!("내 Pod    ·    {count}개"),
                         &format!("Server instances (Pods)    ·    {count}"),
                     ),
                 );
@@ -1218,7 +1474,7 @@ pub(super) fn present(h: HWND, page: i32) {
                 );
                 if first {
                     let detail = t(
-                        "관리 도구 준비됨    ·    이 계정에 등록된 v2 서버 0개",
+                        "설치 도구 준비됨    ·    이 계정에 등록된 v2 서버 0개",
                         "Management tools ready    ·    0 v2 servers for this account",
                     );
                     format!("3 / 4     {account}\r\n{detail}")
@@ -1328,8 +1584,12 @@ pub(super) fn draw(h: HWND, draw: &DRAWITEMSTRUCT) {
             | APPLY
             | OUT_ALLOW
             | NET_ALLOW
-            | NET_ISSUE
+            | QUICK_CONNECT
             | PC_INSTALL
+            | SHARED_ADD
+            | MODEL_SAVE
+            | TO_MODELS
+            | HUB_LOGIN
     ) || (matches!(id, 213 | TO_ISSUE)
         && setup::current(h).is_some_and(|p| p.active == (id == TO_ISSUE)));
     let danger = matches!(

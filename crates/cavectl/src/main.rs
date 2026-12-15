@@ -75,6 +75,15 @@ enum Action {
     LoginStatus {
         name: Name,
     },
+    /// Inspect or connect one person's Pod without exposing a new HTTP listener.
+    PodTools {
+        name: Name,
+        #[arg(value_enum)]
+        task: lifecycle::pod_tools::Task,
+        /// Pinned DER SHA-256 returned by list --json. Fails closed after replacement.
+        #[arg(long)]
+        fingerprint: String,
+    },
     /// Pull and verify an image, drain requests, back up, deploy and probe.
     Update {
         name: Name,

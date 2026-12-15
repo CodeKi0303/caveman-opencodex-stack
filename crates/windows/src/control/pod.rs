@@ -1,0 +1,646 @@
+//! Personal Pod and shared OpenAI-compatible model connections.
+//! The only privileged channel is the existing owner-checked SSH session.
+use super::*;
+use crate::ssh;
+use serde_json::Value;
+
+pub(super) const POD_HUB: i32 = 530;
+pub(super) const SHARED_PAGE: i32 = 531;
+pub(super) const HUB_STATE: i32 = 532;
+pub(super) const SHOW_COMPONENTS: i32 = 533;
+pub(super) const HUB_LOGIN: i32 = 534;
+pub(super) const HUB_LOGOUT: i32 = 535;
+pub(super) const HUB_UPDATE: i32 = 536;
+pub(super) const HUB_SHARED: i32 = 537;
+pub(super) const HUB_MODEL: i32 = 538;
+pub(super) const HUB_TEST: i32 = 539;
+pub(super) const HUB_UPGRADE: i32 = 540;
+pub(super) const HUB_BACK: i32 = 541;
+pub(super) const SHARED_URL: i32 = 542;
+pub(super) const SHARED_KEY: i32 = 543;
+pub(super) const SHARED_MODEL: i32 = 544;
+pub(super) const SHARED_HTTP: i32 = 545;
+pub(super) const SHARED_RESPONSES: i32 = 546;
+pub(super) const SHARED_TEST: i32 = 547;
+pub(super) const SHARED_ADD: i32 = 548;
+pub(super) const SHARED_BACK: i32 = 549;
+pub(super) const SHARED_OPEN: i32 = 550;
+
+pub(super) fn pair(h: HWND, report: crate::network::Report, allow_web: bool) -> Result<()> {
+    use base64::{
+        Engine,
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    };
+    use rand::{Rng, RngCore, rngs::OsRng};
+    use sha2::{Digest, Sha256};
+    let target = setup::selected(h)?;
+    let pod = report.pod;
+    let fingerprint = Sha256::digest(&report.certificate);
+    ensure!(
+        pod.fingerprint
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(&format!("{fingerprint:x}"))),
+        "{}",
+        t(
+            "서버 인증서가 변경되었습니다. 다시 검사하세요.",
+            "Pod certificate changed. Check again."
+        )
+    );
+    if client::load().is_ok_and(|p| {
+        p.url == pod.endpoint()
+            && crate::dashboard::cert_hash(&p.ca_pem)
+                .is_ok_and(|fp| fp == STANDARD.encode(fingerprint))
+    }) {
+        show_page(h, LOCAL);
+        feedback(
+            h,
+            t(
+                "같은 Pod의 활성 연결을 유지했습니다. 새 장치를 발급하지 않았습니다.",
+                "This Pod is already active. Kept the existing device.",
+            ),
+            false,
+        );
+        return Ok(());
+    }
+    let id = format!("winpc{:012x}", OsRng.r#gen::<u64>() & 0xffffffffffff);
+    let account = if pod.forward {
+        t(
+            "이 PC의 Codex 인증 정보가 이 서버로 전달됩니다. 신뢰하는 서버인지 확인하세요.",
+            "This PC's Codex credentials will be forwarded to this server. Use only a trusted server.",
+        )
+    } else {
+        t(
+            "개인 Pod의 계정을 사용합니다.",
+            "Use the personal Pod's account.",
+        )
+    };
+    let web = allow_web
+        && confirm(
+            h,
+            &format!(
+                "{} · {}\n\n{}",
+                target.host,
+                pod.name,
+                t(
+                    "이 기기에 원본 OpenCodex 웹 편집 권한도 포함할까요? 이 Pod 전체의 계정과 공급자를 바꿀 수 있습니다. 아니요를 선택하면 모델 연결만 설정합니다.",
+                    "Include OpenCodex dashboard editing for this Pod? This can change all accounts and providers in the Pod. No grants model access only."
+                )
+            ),
+        );
+    let options = if web {
+        t("Codex와 원본 웹 편집", "Codex and dashboard editing")
+    } else {
+        t("Codex만", "Codex only")
+    };
+    if !confirm(
+        h,
+        &format!(
+            "{}  ·  {}  ·  {id}\n{}\n{options}\n\n{account}\n\n{}",
+            target.host,
+            pod.name,
+            pod.endpoint(),
+            t(
+                "기기를 등록하고 이 PC의 Codex에 연결할까요? 다른 서버에 연결된 앱은 원래 설정으로 복원합니다. 기존 기기 등록과 비밀번호는 복사하지 않습니다.",
+                "Register this PC and connect Codex? Existing managed settings will be restored before switching."
+            )
+        ),
+    ) {
+        return Ok(());
+    }
+    task(
+        h,
+        t(
+            "기기를 등록하고 Codex에 연결합니다.",
+            "Registering this device and connecting Codex.",
+        ),
+        move || {
+            let mut random = Zeroizing::new([0u8; 32]);
+            OsRng.fill_bytes(&mut *random);
+            let password = Zeroizing::new(URL_SAFE_NO_PAD.encode(random.as_slice()));
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+                .local_addr()?
+                .port();
+            let envelope = ssh::pair(&target.host, &target.owner, &pod, &id, port, web, &password)?;
+            let mut imported = false;
+            let result = switch(true, || {
+                let p = client::import_checked(&envelope, &password, |p| {
+                    ensure!(
+                        p.url == pod.endpoint()
+                            && p.name == id
+                            && p.port == port
+                            && (p.mode == "forward") == pod.forward
+                            && p.admin_port == pod.admin_port
+                            && p.admin_key.is_some() == web
+                            && crate::dashboard::cert_hash(&p.ca_pem)?
+                                == STANDARD.encode(fingerprint),
+                        "Unexpected server identity or permissions"
+                    );
+                    Ok(())
+                })?;
+                imported = true;
+                Ok(p)
+            });
+            if !imported {
+                // Revoke only the freshly generated device after a confirmed issue.
+                // Never guess which credential to revoke after an SSH timeout.
+                let cmd = admin::command(Action::Revoke, &pod.name, "", &id, false)
+                    .context("Invalid enrollment")?;
+                if ssh::run(
+                    &target.host,
+                    &target.owner,
+                    &cmd,
+                    Action::Revoke,
+                    Zeroizing::new(String::new()),
+                )
+                .is_err()
+                {
+                    anyhow::bail!(
+                        "{id} · {}",
+                        t(
+                            "등록 취소를 확인하지 못했습니다. 장치 목록을 확인하세요.",
+                            "Could not verify cancellation. Check device access."
+                        )
+                    )
+                }
+            }
+            let message = result.with_context(|| {
+                if imported {
+                    format!(
+                        "{id} · {}",
+                        t(
+                            "기기 등록은 저장됐습니다. 저장된 연결에서 다시 시도하세요.",
+                            "Device saved. Retry from Profiles."
+                        )
+                    )
+                } else {
+                    t("기기 연결을 중단했습니다.", "Device connection cancelled.").to_owned()
+                }
+            })?;
+            Ok((message, Next::Home))
+        },
+    );
+    Ok(())
+}
+
+pub(super) fn reset(h: HWND) {
+    for id in [HUB_STATE, HUB_MODEL, SHARED_URL, SHARED_KEY, SHARED_MODEL] {
+        set(h, id, "")
+    }
+    for id in [SHARED_HTTP, SHARED_RESPONSES] {
+        check(h, id, false)
+    }
+}
+pub(super) fn prepare(h: HWND) {
+    let pod = setup::current(h);
+    let active = pod
+        .as_ref()
+        .is_some_and(|p| p.active && p.fingerprint.is_some());
+    let upgrade = setup::legacy_control();
+    let ready = active && !upgrade;
+    let server = pod.as_ref().is_some_and(|p| !p.forward);
+    for id in [SHOW_COMPONENTS, HUB_TEST, HUB_SHARED, HUB_MODEL] {
+        enable(h, id, ready)
+    }
+    for id in [HUB_LOGIN, HUB_LOGOUT] {
+        enable(h, id, ready && server)
+    }
+    enable(h, HUB_UPGRADE, upgrade);
+    let state = if !active {
+        t(
+            "서버가 실행 중인지 확인한 뒤 목록을 갱신하세요.",
+            "Start the Pod, then refresh its entry.",
+        )
+    } else if upgrade {
+        t(
+            "구성 확인 전에 이 계정의 Linux 도구를 갱신하세요.",
+            "Update the Linux tool for this SSH login first.",
+        )
+    } else if server {
+        t(
+            "OpenAI · openai   /   개인 Pod 로그인 사용",
+            "OpenAI · openai   /   Personal Pod login",
+        )
+    } else {
+        t(
+            "OpenAI · openai   /   기기별 인증 전달 중",
+            "OpenAI · openai   /   Per-device authentication",
+        )
+    };
+    set(h, HUB_STATE, state);
+}
+
+fn problem(code: &str) -> &'static str {
+    match code {
+        "provider" => t(
+            "Pod의 Codex 공급자와 주소가 예상한 openai 설정과 다릅니다. 기존 설정은 변경하지 않았습니다.",
+            "The Pod's Codex provider or address differs from openai. Existing settings were preserved.",
+        ),
+        "address" => t(
+            "Pod에서 접근할 API 주소를 /v1까지 입력하세요. 루프백과 인증 정보가 포함된 주소는 사용할 수 없습니다.",
+            "Enter the API address ending in /v1, without loopback or embedded credentials.",
+        ),
+        "https" => t(
+            "HTTPS 주소를 사용하세요. 사설망의 HTTP는 위험을 확인한 뒤 직접 선택해야 합니다.",
+            "Use HTTPS. Private HTTP requires explicit approval.",
+        ),
+        "dns" => t(
+            "Pod에서 주소를 찾지 못했습니다. 서버가 해석할 수 있는 호스트 이름을 확인하세요.",
+            "The Pod could not resolve that hostname.",
+        ),
+        "tls" => t(
+            "서버 인증서 이름과 신뢰 체인을 확인하세요. 인증서 검증을 생략하지 않습니다.",
+            "Check the TLS certificate name and trust chain.",
+        ),
+        "denied" | "key" => t(
+            "모델 서비스의 API 키와 사용 권한을 확인하세요.",
+            "Check the model service API key and access.",
+        ),
+        "catalog" | "models_path" | "too_large" => t(
+            "OpenAI 호환 /v1/models 목록을 확인하세요. 지원하는 모델을 찾지 못했습니다.",
+            "Check the OpenAI-compatible /v1/models endpoint and model IDs.",
+        ),
+        "select" => t(
+            "모델이 20개 이상입니다. 사용할 모델 ID 한 개를 지정하세요.",
+            "For 20 or more entries, choose one model ID.",
+        ),
+        "model" => t(
+            "목록에 있는 정확한 모델 ID를 입력하세요. 요청 검사에는 공급자 접두어도 필요합니다.",
+            "Enter an exact catalog ID. Include the provider prefix for a response test.",
+        ),
+        "redirect" => t(
+            "리디렉션을 거부했습니다. 모델 서비스의 최종 주소를 사용하세요.",
+            "Redirect rejected. Use the final endpoint.",
+        ),
+        "proxy" => t(
+            "Pod의 NO_PROXY 예외에 모델 서비스 호스트를 먼저 추가하세요.",
+            "Add the model host to the Pod's NO_PROXY list first.",
+        ),
+        "exists" => t(
+            "이미 caveman-local 연결이 있습니다. 기존 연결은 유지했습니다. 원본 OpenCodex에서 변경하세요.",
+            "caveman-local already exists. Edit it in OpenCodex.",
+        ),
+        "verify" => t(
+            "등록 후 모델 노출을 확인하지 못했습니다. 다시 추가하기 전에 OpenCodex의 공급자와 모델 목록을 확인하세요.",
+            "Provider may be saved. Inspect its visibility in OpenCodex before retrying.",
+        ),
+        "opencodex" => t(
+            "Pod 안의 OpenCodex가 설정 요청을 처리하지 못했습니다.",
+            "OpenCodex could not process this operation.",
+        ),
+        "account" => t(
+            "OpenAI 모델은 Pod 로그인과 원본 OpenCodex의 계정 인식이 필요합니다. 공유 모델에는 caveman-local/모델ID를 입력하세요.",
+            "Check Pod login and OpenCodex recognition. Shared models use caveman-local/model-id.",
+        ),
+        "answer" => t(
+            "응답은 받았지만 Codex 완료 또는 정답을 확인하지 못했습니다.",
+            "Could not verify completion and the expected answer.",
+        ),
+        "response" => t(
+            "모델 응답을 확인하지 못했습니다. 로그인과 모델 지원 범위를 확인하세요.",
+            "No verified response. Check login and model compatibility.",
+        ),
+        _ => t(
+            "Pod에서 모델 서버에 연결하지 못했습니다. 주소와 통신 허용 범위를 확인하세요.",
+            "Check model endpoint reachability from this Pod.",
+        ),
+    }
+}
+fn version(v: &Value) -> &str {
+    v.as_str()
+        .filter(|v| {
+            v.len() <= 49
+                && v.starts_with(|c: char| c.is_ascii_digit())
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+        })
+        .unwrap_or("—")
+}
+fn describe(v: &Value) -> String {
+    let login = match v["login"].as_str() {
+        Some("signed") => t("로그인됨", "signed in"),
+        Some("missing") => t("로그인 필요", "signed out"),
+        _ => t("미확인", "unknown"),
+    };
+    let account = if v["mode"] == "direct" {
+        t("기기별 인증", "per device")
+    } else if v["account"] == "recognized" {
+        t("계정 인식됨", "account recognized")
+    } else {
+        t("계정 미확인", "account unverified")
+    };
+    let local = match v["shared"].as_str() {
+        Some("configured") => t("등록됨", "registered"),
+        Some("disabled") => t("비활성", "disabled"),
+        _ => t("없음", "none"),
+    };
+    let provider = if v["openai"] == true {
+        "openai"
+    } else {
+        t("공급자 확인 필요", "check provider")
+    };
+    format!(
+        "OpenCodex {}    ·    Caveman {}    ·    Codex CLI {}\r\n{provider}    ·    {login}    ·    {account}    /    {} {local}",
+        version(&v["opencodex"]),
+        version(&v["caveman"]),
+        version(&v["codex"]),
+        t("공유 모델", "Shared")
+    )
+}
+
+fn local_request(h: HWND) -> Result<Zeroizing<String>> {
+    let url = text(h, SHARED_URL).trim().to_owned();
+    let http = checked(h, SHARED_HTTP);
+    let parsed = reqwest::Url::parse(&url).ok();
+    ensure!(
+        parsed.as_ref().is_some_and(
+            |u| (u.scheme() == "https" || (u.scheme() == "http" && http))
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none()
+                && u.path().trim_end_matches('/').ends_with("/v1")
+        ) && !url.contains('@')
+            && !url.contains('\\'),
+        "{}",
+        problem("address")
+    );
+    let model = text(h, SHARED_MODEL).trim().to_owned();
+    ensure!(
+        model.is_empty() || caveman_transport::valid_model_slug(&format!("caveman-local/{model}")),
+        "{}",
+        problem("model")
+    );
+    let key = Zeroizing::new(text(h, SHARED_KEY));
+    ensure!(
+        key.len() <= 4096 && key.bytes().all(|b| b.is_ascii_graphic()),
+        "{}",
+        problem("key")
+    );
+    let adapter = if checked(h, SHARED_RESPONSES) {
+        "openai-responses"
+    } else {
+        "openai-chat"
+    };
+    let mut bytes = Vec::with_capacity(key.len() * 2 + 2048);
+    serde_json::to_writer(
+        &mut bytes,
+        &serde_json::json!({"base_url":url,"adapter":adapter,
+        "model":model,"allow_http":http}),
+    )?;
+    bytes.pop();
+    bytes.extend_from_slice(b",\"api_key\":");
+    serde_json::to_writer(&mut bytes, key.as_str())?;
+    bytes.push(b'}');
+    Ok(Zeroizing::new(
+        String::from_utf8(bytes).context("Invalid model request")?,
+    ))
+}
+pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
+    if matches!(id, SHARED_RESPONSES | SHARED_HTTP) {
+        return Ok(());
+    }
+    if id == HUB_BACK {
+        setup::route(h, PODS);
+        return Ok(());
+    }
+    let Some(selected) = setup::current(h) else {
+        setup::route(h, PODS);
+        return Ok(());
+    };
+    let target = setup::selected(h)?;
+    if matches!(id, POD_HUB | SHARED_BACK) {
+        show_page(h, POD_HUB);
+        prepare(h);
+        if selected.active && selected.fingerprint.is_some() && !setup::legacy_control() {
+            return handle(h, SHOW_COMPONENTS);
+        }
+        return Ok(());
+    }
+    if id == HUB_UPDATE {
+        show_page(h, MAINTENANCE);
+        return Ok(());
+    }
+    if id == HUB_UPGRADE {
+        if confirm(
+            h,
+            t(
+                "선택한 SSH 계정의 cavectl만 갱신할까요? Pod와 기기 설정은 유지합니다.",
+                "Update only this SSH login's cavectl? Pod and device settings stay unchanged.",
+            ),
+        ) {
+            task(h, t("도구 갱신 중", "Updating tool"), move || {
+                crate::bootstrap::update_controller(&target.host, &target.owner)?;
+                Ok((
+                    t(
+                        "갱신했습니다. 구성 확인을 눌러 주세요.",
+                        "Updated. Choose Check versions.",
+                    )
+                    .into(),
+                    Next::ToolReady,
+                ))
+            });
+        }
+        return Ok(());
+    }
+    if setup::legacy_control() {
+        show_page(h, POD_HUB);
+        prepare(h);
+        return Ok(());
+    }
+    ensure!(
+        selected.active,
+        "{}",
+        t("Pod를 먼저 시작하세요.", "Start the Pod first.")
+    );
+    if matches!(id, HUB_SHARED | SHARED_OPEN) {
+        show_page(h, SHARED_PAGE);
+        return Ok(());
+    }
+    let mut input = Zeroizing::new(String::new());
+    let action = match id {
+        SHOW_COMPONENTS => "components",
+        HUB_LOGIN | HUB_LOGOUT => {
+            ensure!(!selected.forward, "{}", problem("account"));
+            let message = if id == HUB_LOGIN {
+                t(
+                    "본인만 쓰는 Pod인가요? 이 Pod의 기기들이 계정을 사용할 수 있습니다.\n\n별도 창에서 Codex 로그인을 시작합니다. 본인이 요청한 코드만 공식 브라우저 화면에서 승인하세요.",
+                    "Only use your private Pod. Its devices can use this account. Approve your own device request in the official browser page.",
+                )
+            } else {
+                t(
+                    "이 Pod에서 Codex 로그인을 해제할까요? 해당 계정을 쓰는 기기의 요청이 중단될 수 있습니다. 다른 등록 계정은 유지됩니다.",
+                    "Sign out Pod Codex? Devices relying on this account may stop working. Other registered accounts remain.",
+                )
+            };
+            if !confirm(
+                h,
+                &format!("{}  ·  {}\n\n{message}", target.host, selected.name),
+            ) {
+                return Ok(());
+            }
+            if id == HUB_LOGIN { "login" } else { "logout" }
+        }
+        HUB_TEST => {
+            let model = text(h, HUB_MODEL).trim().to_owned();
+            ensure!(
+                caveman_transport::valid_model_slug(&model),
+                "{}",
+                problem("model")
+            );
+            if !confirm(
+                h,
+                &format!(
+                    "{}  ·  {model}\n\n{}",
+                    selected.name,
+                    t(
+                        "Pod 안의 Codex CLI로 응답 검사를 한 번 실행할까요? 사용량이 발생할 수 있습니다. 기기의 브리지와 압축 검사는 별도입니다.",
+                        "Send one Pod Codex diagnostic? Usage may be billed. This does not test your device bridge."
+                    )
+                ),
+            ) {
+                return Ok(());
+            }
+            *input = serde_json::json!({"model":model}).to_string();
+            "probe"
+        }
+        SHARED_TEST | SHARED_ADD => {
+            input = local_request(h)?;
+            let endpoint = text(h, SHARED_URL);
+            let scope = if id == SHARED_ADD {
+                t(
+                    "이 개인 Pod에 caveman-local을 추가하고 선택한 모델을 표시합니다. 기존 OpenAI 로그인과 기본 모델은 유지합니다.",
+                    "Add caveman-local on this Pod. Keep existing OpenAI login and default model.",
+                )
+            } else {
+                t(
+                    "Pod에서 모델 목록만 확인합니다. 공급자 설정을 저장하지 않습니다.",
+                    "Read the model catalog from this Pod without saving the provider.",
+                )
+            };
+            let warning = if endpoint.trim().starts_with("http:") {
+                t(
+                    "HTTP는 API 키와 요청을 암호화하지 않습니다. 신뢰하는 사설망에서만 계속하세요.",
+                    "HTTP exposes keys and requests. Proceed only on a trusted private network.",
+                )
+            } else {
+                t(
+                    "입력한 키가 있으면 위 모델 서비스로 전송됩니다.",
+                    "Only the supplied API key is sent to this service.",
+                )
+            };
+            if !confirm(
+                h,
+                &format!(
+                    "{}  ·  {}\n{}\n\n{scope}\n\n{warning}",
+                    target.host, selected.name, endpoint
+                ),
+            ) {
+                return Ok(());
+            }
+            if id == SHARED_ADD {
+                set(h, SHARED_KEY, "")
+            }
+            if id == SHARED_ADD { "add" } else { "test" }
+        }
+        _ => return Ok(()),
+    };
+    task(
+        h,
+        t(
+            "선택한 Pod를 확인하고 있습니다.",
+            "Checking the selected Pod.",
+        ),
+        move || {
+            let v = ssh::pod_tools(&target.host, &target.owner, &selected, action, input)?;
+            ensure!(
+                v["ok"] == true,
+                "{}",
+                problem(v["code"].as_str().unwrap_or_default())
+            );
+            let next = if id == SHOW_COMPONENTS {
+                Next::PodSummary(describe(&v))
+            } else if id == HUB_LOGOUT {
+                Next::PodSummary(
+                    t(
+                        "로그아웃 처리됨 · 계정 상태를 다시 확인하세요.",
+                        "Signed out. Check account state again.",
+                    )
+                    .into(),
+                )
+            } else {
+                Next::Stay
+            };
+            let msg = operation_message(id, &v)?;
+            Ok((msg, next))
+        },
+    );
+    Ok(())
+}
+
+fn operation_message(id: i32, v: &Value) -> Result<String> {
+    let message=match id{
+        SHOW_COMPONENTS=>t("설치 버전과 계정 상태를 확인했습니다. 실제 모델 응답은 별도로 검사하세요.",
+            "Versions and account status checked. Test a model separately.").to_owned(),
+        HUB_LOGIN=>t("승인을 마칠 때까지 로그인 창을 열어 두세요. 완료 후 ‘구성 확인’으로 계정 인식을 확인하세요.",
+            "Keep the login window open until approved. Then check status.").into(),
+        HUB_LOGOUT=>t("Pod의 Codex 로그인 해제를 완료했습니다.","Pod Codex signed out.").into(),
+        HUB_TEST=>{
+            let status=v["http"].as_u64().filter(|s|(200..300).contains(s)).context(problem("response"))?;
+            ensure!(v["provider"]=="openai" && v["local"].is_boolean(),"{}",problem("response"));
+            format!("{} · openai · HTTP {status} · {}", t("Pod Codex 응답 정상","Pod response verified"),
+                if v["local"]==true{t("공유 로컬 모델","Shared model")}else{t("OpenCodex 계정","OpenCodex account")})
+        }
+        SHARED_TEST|SHARED_ADD=>{
+            let count=v["count"].as_u64().filter(|c|*c>0).context(problem("catalog"))?;
+            ensure!(v["registered"]==(id==SHARED_ADD),"{}",problem("verify"));
+            let items=v["preview"].as_array().into_iter().flatten()
+               .filter_map(Value::as_str).filter(|id|caveman_transport::valid_model_slug(id))
+               .take(12).collect::<Vec<_>>().join(", ");
+            let outcome=if id==SHARED_ADD{
+                t("연결됨 · 기기에서 동기화하세요. 검사에는 caveman-local/모델ID를 사용하세요.",
+                   "Connected. Sync devices and test caveman-local/model-id.")
+            }else if v["exists"]==true{problem("exists")}else{
+                t("목록 확인 완료 · 저장하지 않았습니다.","Catalog checked. No changes saved.")
+            };
+            format!("{} {count}    ·    {outcome}\\r\\n{items}",t("모델","Models"))
+        }
+        _=>String::new(),
+    };
+    Ok(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn probe_result_is_strict() {
+        assert!(
+            operation_message(
+                HUB_TEST,
+                &serde_json::json!({"http":200,"provider":"other","local":true})
+            )
+            .is_err()
+        );
+        assert!(
+            operation_message(
+                HUB_TEST,
+                &serde_json::json!({"http":403,"provider":"openai","local":true})
+            )
+            .is_err()
+        );
+        assert!(
+            operation_message(
+                HUB_TEST,
+                &serde_json::json!({"http":200,"provider":"openai","local":true})
+            )
+            .is_ok()
+        );
+    }
+    #[test]
+    fn discovery_is_not_registration() {
+        let v = serde_json::json!({"registered":false,"count":2,"preview":["useful-model","bad input"]});
+        assert!(operation_message(SHARED_ADD, &v).is_err());
+        let msg = operation_message(SHARED_TEST, &v).unwrap();
+        assert!(msg.contains("useful-model") && !msg.contains("bad input"));
+    }
+}

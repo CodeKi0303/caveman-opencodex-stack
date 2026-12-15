@@ -1,12 +1,12 @@
 [package]
 name = "caveman-client"
-version = "2.0.0-alpha.5"
+version = "2.0.0-personal.1"
 edition = "2024"
 license = "MIT"
 
 [dependencies]
 caveman-transport = { path = "../transport" }
-tokio = {version="1",features=["rt","signal","net"]}
+tokio = {version="1",features=["rt","rt-multi-thread","signal","net"]}
 anyhow = "1"
 base64 = "0.22"
 chacha20poly1305 = "0.10"
@@ -24,7 +24,7 @@ rpassword = "7"
 clap = {version="4", features=["derive"]}
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = {version="0.61",features=["Win32_Security_Credentials","Win32_Foundation"]}
+windows-sys = {version="0.61",features=["Win32_Security_Credentials","Win32_System_Threading","Win32_Foundation"]}
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }

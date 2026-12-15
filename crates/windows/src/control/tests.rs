@@ -358,6 +358,9 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
         CONNECT,
         DASH,
         PERSONAL,
+        MODEL_EDITOR,
+        POD_HUB,
+        SHARED_PAGE,
         SAVED,
         APPS,
         REMOTE,
@@ -375,6 +378,45 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
     ] {
         check_bounds(h, page);
     }
+    // Exercise the actual Win32 controls without opening SSH, credentials,
+    // a browser or a system account. All displayed values are synthetic.
+    show_page(h, SHARED_PAGE);
+    assert_ne!(
+        unsafe { GetWindowLongW(item(h, SHARED_KEY), GWL_STYLE) } & ES_PASSWORD,
+        0
+    );
+    set(h, SHARED_URL, "https://one.example.test/v1");
+    set(h, SHARED_KEY, "fixture-value");
+    set(h, SHARED_URL, "https://two.example.test/v1");
+    assert!(
+        text(h, SHARED_KEY).is_empty(),
+        "Credential retained after changing destination"
+    );
+    set(h, SHARED_KEY, "fixture-value");
+    show_page(h, MODEL_EDITOR);
+    assert!(
+        text(h, SHARED_KEY).is_empty(),
+        "Credential retained on another page"
+    );
+    assert_eq!(unsafe { IsWindowEnabled(item(h, MODEL_SAVE)) }, 0);
+    let mut data = serde_json::json!({
+        "models":[{"slug":"caveman-local/lab-code","context":64000,"reasoning":"low"}],
+        "devices":[{"current":true,"device":"testpc","state":"applied"},
+            {"current":false,"device":"pcw01","state":"pending"}],
+        "preference":{"revision":12,"model":"caveman-local/lab-code","automatic":false}
+    });
+    models::render(h, Some(models::fixture_group(data.clone())));
+    assert!(text(h, MODEL_DETAILS).contains("64000") && text(h, MODEL_DETAILS).contains("low"));
+    assert!(text(h, MODEL_STATES).contains("testpc") && text(h, MODEL_STATES).contains("WSL"));
+    assert!(!checked(h, MODEL_AUTO));
+    assert_ne!(unsafe { IsWindowEnabled(item(h, MODEL_SAVE)) }, 0);
+    data["models"] = serde_json::json!([]);
+    models::render(h, Some(models::fixture_group(data)));
+    assert_eq!(
+        unsafe { IsWindowEnabled(item(h, MODEL_SAVE)) },
+        0,
+        "Do not reset a missing choice silently"
+    );
     show_page(h, CONNECT);
     assert!(visible(h, TO_SETUP) && !visible(h, SSH_CONNECT));
     action(h, TO_SETUP)?;
@@ -433,7 +475,7 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
     inspected(false, None);
     assert_eq!(
         text(h, PREP_INSTALL),
-        t("관리 도구 설치", "Install management tools")
+        t("설치 도구 설치", "Install management tools")
     );
     assert!(setup::selected(h).is_err());
     action(h, ISSUE_PAGE)?;
@@ -679,7 +721,7 @@ fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
     assert!(!checked(h, ISSUE_ADMIN));
     assert!(!visible(h, UPDATE_ISSUER));
     assert_eq!(unsafe { IsWindowEnabled(item(h, ISSUE_ADMIN)) }, 0);
-    assert!(text(h, ISSUE_HINT).contains(t("관리 포트", "admin port")));
+    assert!(text(h, ISSUE_HINT).contains(t("웹 포트", "web port")));
     assert!(text(h, OUTPUT).contains(t("인증 전달", "forwarding")));
     check(h, ISSUE_ADMIN, true);
     assert!(action(h, ISSUE).is_err());
@@ -833,7 +875,7 @@ fn live_confirmed_ui() -> Result<()> {
         if std::env::var_os("CAVEMAN_TEST_ISSUER_CURRENT").is_some() {
             ensure!(!setup::legacy_issuer());
             ensure!(selected.admin_port.is_none() && selected.forward);
-            ensure!(text(h, ISSUE_HINT).contains("관리 포트"));
+            ensure!(text(h, ISSUE_HINT).contains("웹 포트"));
             ensure!(text(h, OUTPUT).contains("인증 전달"));
             set(h, ISSUE_DEVICE, "testpc");
             ensure!(text(h, ISSUE_PATH) == "/root/testpc.caveconn");

@@ -6,9 +6,9 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const ARCHIVE: &str = "caveman-linux-x86_64.tar.gz";
 // Pin the Linux release that ships next to ControlRoom.exe.
-const SHA256: &str = "058c618b660192e9c2f6e233788f5be06449b49175681f59e0cbc24709436c40";
-const CAVECTL_SHA256: &str = "e56cdb1b7bd6b60f7de7753202fd1d80f1d6b8fce925ad77f32822882aef65e7";
-const ISSUER_SHA256: &str = "ba8aba6f8093cf5e0039fa4b8ff467d070c478ad2f5d68cc44c952e6d952f157";
+const SHA256: &str = "7f5ab32d71086f7552f4766a6c292ee3dfe54193dc27480f511dd5dea09980dd";
+const CAVECTL_SHA256: &str = "a44e7608c7dcc5ceb42c685d37a1c9927305ab6cb39f6741787ee0a97cc5aaf6";
+const ISSUER_SHA256: &str = "6ba7e5eb6f27819d0c48e19bbe83714561b86a77a4157c360dc528bf0250e728";
 const SCRIPT: &str = include_str!("bootstrap.sh");
 
 pub struct Readiness {
@@ -51,8 +51,8 @@ fn problem(code: &str) -> &'static str {
             "The Linux archive checksum did not match. Use the archive from this Windows release.",
         ),
         "apt_update" | "apt_install" => t(
-            "필수 패키지 설치에 실패했습니다. APT 저장소·잠금과 비대화형 관리자 권한을 확인하세요.",
-            "Package installation failed. Check APT repositories, locks and noninteractive administrator privileges.",
+            "필수 패키지 설치에 실패했습니다. APT 저장소·잠금과 비대화형 패키지 설치 권한을 확인하세요.",
+            "Package installation failed. Check APT repositories, locks and noninteractive server owner privileges.",
         ),
         "quadlet" => t(
             "Podman의 Quadlet 생성기를 설치한 뒤 다시 확인하세요.",
@@ -63,15 +63,15 @@ fn problem(code: &str) -> &'static str {
             "Assign the owner non-overlapping subuid and subgid ranges of at least 65,536 entries, then check again.",
         ),
         "linger" => t(
-            "서버 관리자가 이 계정의 systemd linger를 허용해야 합니다.",
-            "Ask the host administrator to enable systemd linger for this account.",
+            "이 서버에서 해당 계정의 systemd linger가 필요합니다.",
+            "Ask the host server owner to enable systemd linger for this account.",
         ),
         "session" => t(
             "사용자 systemd와 D-Bus 세션을 시작한 뒤 다시 확인하세요.",
             "Start the owner's systemd user manager and D-Bus session and check again.",
         ),
         "controller" => t(
-            "이 계정의 관리 도구를 갱신할 수 없습니다. 설치 기록과 cavectl 소유자, 기존 Pod 목록을 확인하세요. 새 Pod를 만들지 않았습니다.",
+            "이 계정의 설치 도구를 갱신할 수 없습니다. 설치 기록과 cavectl 소유자, 기존 Pod 목록을 확인하세요. 새 Pod를 만들지 않았습니다.",
             "Could not update cavectl. Check the installation receipt, owner and existing Pod list. No new Pod was created.",
         ),
         "issuer" => t(
@@ -95,8 +95,8 @@ fn ssh_failure(stderr: &[u8]) -> &'static str {
         || reason.contains("host identification has changed")
     {
         t(
-            "SSH 호스트 키를 확인하세요. 서버 관리자에게 지문을 확인하고 Windows OpenSSH에 등록한 뒤 다시 시도하세요.",
-            "Verify the server fingerprint with its administrator and register the host key in Windows OpenSSH before retrying.",
+            "SSH 호스트 키를 확인하세요. 서버의 지문을 확인하고 Windows OpenSSH에 등록한 뒤 다시 시도하세요.",
+            "Verify the server fingerprint with its server owner and register the host key in Windows OpenSSH before retrying.",
         )
     } else if reason.contains("permission denied") {
         ssh::auth_error(&reason)
@@ -170,7 +170,7 @@ fn decode(line: &str) -> Result<Readiness> {
         .collect::<Result<_>>()?;
     let ready = issues.is_empty();
     let detail = if ready {
-        t("관리 도구 준비됨", "Management tools ready").to_string()
+        t("설치 도구 준비됨", "Management tools ready").to_string()
     } else {
         format!(
             "{} {}",
@@ -342,7 +342,7 @@ fn bundle(host: &str, remote: &str, command: &str, action: admin::Action) -> Res
             bail!(
                 "{}",
                 t(
-                    "Linux 로그인 계정과 관리 도구를 확인하세요. 배포 ZIP 전체를 같은 폴더에 풀어 주세요.",
+                    "Linux 로그인 계정과 설치 도구를 확인하세요. 배포 ZIP 전체를 같은 폴더에 풀어 주세요.",
                     "Verify the Linux login and tools. Extract the complete release ZIP to one folder."
                 )
             );

@@ -51,7 +51,7 @@ fn owns(port: u16, pid: u32) -> io::Result<bool> {
 pub(super) fn guidance(state: Status, applied: bool) -> &'static str {
     match state {
         Status::PortBusy | Status::PortDenied | Status::LocalError if applied => t(
-            "연결 설정이 적용된 상태입니다. 앱 관리에서 기존 설정을 복원한 뒤 다시 연결하세요.",
+            "연결 설정이 적용된 상태입니다. 앱별 설정에서 기존 설정을 복원한 뒤 다시 연결하세요.",
             "Settings are already applied. Restore them in Apps before reconnecting.",
         ),
         Status::PortBusy | Status::PortDenied => t(
@@ -88,6 +88,68 @@ fn verified(port: u16, pid: u32) -> Result<bool> {
             "Cannot verify the local port owner. App settings were left unchanged."
         ))
     })
+}
+
+/// Never send a stop signal to an unrelated listener that occupied the saved
+/// port. Offline restoration must remain possible even without the service.
+pub(super) fn disconnect() -> Result<String> {
+    let owned = client::load().ok().and_then(|p| {
+        let pid = bridge_pid()?;
+        if !owns(p.port, pid).ok()? {
+            return None;
+        }
+        let http = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .ok()?;
+        let value: serde_json::Value = http
+            .get(format!("http://127.0.0.1:{}/healthz", p.port))
+            .send()
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .ok()?;
+        if value["service"] != "caveman-native-bridge" || value["pid"] != pid {
+            return None;
+        }
+        Some((pid, p.port, value["active_requests"].as_u64()?))
+    });
+    ensure!(
+        owned.is_none_or(|(_, _, active)| active == 0),
+        "{}",
+        t(
+            "이 PC의 요청이 끝난 뒤 다시 시도하세요.",
+            "Retry after this PC's requests finish."
+        )
+    );
+    client::restore()?;
+    if let Some((pid, port, _)) = owned
+        && bridge_pid() == Some(pid)
+        && owns(port, pid).unwrap_or(false)
+        && send(STOP) == Some(1)
+    {
+        for _ in 0..50 {
+            if bridge_pid() != Some(pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(if bridge_pid().is_none() {
+        t(
+            "기존 설정으로 복원했고 브리지는 꺼져 있습니다.",
+            "Original settings restored. Bridge is off.",
+        )
+    } else {
+        t(
+            "설정은 복원했습니다. 브리지 종료는 확인하지 못했습니다.",
+            "Settings restored. Bridge shutdown could not be verified.",
+        )
+    }
+    .to_owned())
 }
 
 fn probe_conflict(port: u16) -> bool {
@@ -169,7 +231,7 @@ fn wait_for_listener(p: &mut client::Profile) -> Result<()> {
                 wrong_owner < 6,
                 "{}",
                 t(
-                    "이 PC의 브리지와 포트 소유자가 다릅니다. 앱 관리에서 브리지를 다시 연결하세요.",
+                    "이 PC의 브리지와 포트 소유자가 다릅니다. 앱별 설정에서 브리지를 다시 연결하세요.",
                     "Port owner mismatch. Use Reconnect Bridge in Apps."
                 )
             );

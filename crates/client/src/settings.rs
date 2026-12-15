@@ -357,30 +357,59 @@ fn install(p: &Profile, codex_only: bool) -> Result<()> {
         same_connection(&load()?, p),
         "Active profile changed before applying settings"
     );
-    if is_applied()? {
-        // The write-ahead journal may outlive a crash between the two apps.
-        // Never claim success in that case or silently overwrite newer edits.
-        let records = records()?;
+    let mut changes = if is_applied()? { records()? } else { vec![] };
+    let has_codex = changes.iter().any(|c| c.toml);
+    let has_claude = changes.iter().any(|c| !c.toml);
+    // Check the managed keys and allow unrelated edits. A missing key or an
+    // interrupted write must never be reported as a successful application.
+    for change in &changes {
+        let live = contents(&change.path)?;
+        let ok = if change.toml {
+            let actual = toml(live.as_deref().unwrap_or_default())?;
+            let expected = toml(&change.after)?;
+            change.keys.iter().all(|path| {
+                get(actual.as_item(), path).map(Item::to_string)
+                    == get(expected.as_item(), path).map(Item::to_string)
+            })
+        } else {
+            live.as_deref() == Some(change.after.as_str()) || codex_only
+        };
         ensure!(
-            !codex_only || records.iter().any(|c| c.toml),
+            ok,
+            "Application settings changed. Restore before reapplying."
+        );
+    }
+    if codex_only && has_claude {
+        ensure!(
+            has_codex,
             "Restore the active connection before adding Codex"
         );
-        for change in records {
-            let live = contents(&change.path)?;
-            ensure!(
-                live.as_deref() == Some(change.after.as_str()),
-                "Application settings changed or apply was interrupted. Restore before reapplying."
-            );
+        let plan = changes
+            .iter()
+            .rev()
+            .filter(|c| !c.toml)
+            .map(|c| {
+                let live = contents(&c.path)?;
+                let original = restored(c, live.as_deref())?;
+                Ok((&c.path, live, original))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (path, live, original) in plan {
+            ensure!(contents(path)? == live, "Claude settings changed");
+            write(path, original.as_deref())?;
+            ensure!(contents(path)? == original, "Could not restore Claude");
         }
+        changes.retain(|c| c.toml);
+        write_journal(&changes)?;
         return Ok(());
     }
+    let prior = changes.len();
     let cat = dir.join(format!("catalog-{}.json", p.name));
-    let mut changes = vec![];
     let codex_home = codex_dir()?;
-    if codex_only || codex_home.is_dir() || command_exists("codex") {
+    if !has_codex && (codex_only || codex_home.is_dir() || command_exists("codex")) {
         changes.push(codex(p, codex_home.join("config.toml"), &cat)?);
     }
-    if !codex_only {
+    if !codex_only && !has_claude {
         let claude_home = env::var_os("CLAUDE_CONFIG_DIR")
             .map(PathBuf::from)
             .unwrap_or(home()?.join(".claude"));
@@ -416,16 +445,36 @@ fn install(p: &Profile, codex_only: bool) -> Result<()> {
         !changes.is_empty(),
         "No installed client detected. Open the app once before connecting."
     );
+    if changes.len() == prior {
+        return Ok(());
+    }
     // Write the recovery journal first, even if the process exits mid-install.
     write_journal(&changes)?;
-    for c in &changes {
+    for c in &changes[prior..] {
         ensure!(
             contents(&c.path)? == c.before,
             "Settings changed during operation"
         );
-        if let Err(e) = write(&c.path, Some(&c.after)) {
-            drop(_guard);
-            restore()?;
+        if let Err(e) = write(&c.path, Some(&c.after)).and_then(|_| {
+            ensure!(
+                contents(&c.path)?.as_deref() == Some(c.after.as_str()),
+                "Application did not retain settings"
+            );
+            Ok(())
+        }) {
+            // An extension must not undo the original working Codex setup.
+            for added in changes[prior..].iter().rev() {
+                let live = contents(&added.path)?;
+                let original = restored(added, live.as_deref())?;
+                if original != live {
+                    write(&added.path, original.as_deref())?;
+                }
+            }
+            if prior == 0 {
+                fs::remove_file(journal()?)?
+            } else {
+                write_journal(&changes[..prior])?
+            }
             return Err(e);
         }
     }

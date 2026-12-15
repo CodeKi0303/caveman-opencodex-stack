@@ -83,15 +83,15 @@ fn guide(report: &Report) -> &'static str {
     }
     if report.gateway.online() && admin_ok {
         return t(
-            "이 PC에서 서버에 연결했습니다. 추가 허용은 필요하지 않습니다.\r\n새 기기를 연결하려면 아래에서 장치 파일을 발급하세요.",
-            "This PC can reach the server. No new permissions needed.\r\nTo connect a new device, issue a device file below.",
+            "이 PC에서 서버에 연결했습니다. 추가 허용은 필요하지 않습니다.\r\n이 PC를 바로 연결하거나 다른 PC용 파일을 발급하세요.",
+            "This PC can reach the server. No new permissions needed.\r\nConnect this PC or issue a file for another device.",
         );
     }
     if report.can_offer(false) || report.can_offer(true) {
         if report.gateway.online() {
             return t(
-                "일반 연결은 정상입니다. 관리 화면을 쓸 때만 관리 포트를 허용하세요.\r\n장치 파일은 지금 발급할 수 있습니다.",
-                "Gateway ready. Allow admin only if you need the admin page.\r\nYou can issue a device file now.",
+                "일반 연결은 정상입니다. 원본 웹을 쓸 때만 웹 포트를 허용하세요.\r\n장치 파일은 지금 발급할 수 있습니다.",
+                "Gateway ready. Allow admin only if you need the web page.\r\nYou can issue a device file now.",
             );
         }
         return t(
@@ -119,7 +119,7 @@ fn guide(report: &Report) -> &'static str {
     }
     match report.policy.as_str() {
         "owner" => t(
-            "일반 계정은 서버 방화벽을 변경할 수 없습니다.\r\n서버 관리자에게 위 PC 주소와 필요한 포트를 알려 주세요.",
+            "일반 계정은 서버 방화벽을 변경할 수 없습니다.\r\n위 PC 주소와 허용할 포트를 서버 담당자에게 알려 주세요.",
             "This login cannot change the server firewall.\r\nGive the PC address and required ports above to the host admin.",
         ),
         "source" => t(
@@ -135,7 +135,7 @@ fn guide(report: &Report) -> &'static str {
             "A rule is present. Check other firewalls and the LAN route.",
         ),
         _ => t(
-            "이 서버에서는 안전하게 자동 허용할 수 없습니다.\r\n서버 관리자에게 Podman 포트 전달과 UFW 정책 확인을 요청하세요.",
+            "이 서버에서는 안전하게 자동 허용할 수 없습니다.\r\n서버에서 Podman 포트 전달과 UFW 정책을 확인하세요.",
             "Automatic access is unavailable on this server.\r\nAsk the host admin to review Podman routing and UFW policy.",
         ),
     }
@@ -165,6 +165,7 @@ pub(super) fn render(h: HWND) -> i32 {
         NET_ALLOW,
         NET_REVOKE,
         NET_ISSUE,
+        QUICK_CONNECT,
         NET_EGRESS,
         NET_LIVE,
     ] {
@@ -224,10 +225,7 @@ pub(super) fn render(h: HWND) -> i32 {
         set(
             h,
             NET_ADMIN,
-            t(
-                "관리 포트    ·    사용 안 함",
-                "Admin port    ·    Disabled",
-            ),
+            t("웹 포트    ·    사용 안 함", "Web port    ·    Disabled"),
         );
     }
     set(h, NET_GUIDE, guide(&r));
@@ -239,6 +237,7 @@ pub(super) fn render(h: HWND) -> i32 {
     enable(h, NET_CHECK_ADMIN, r.can_offer(true));
     enable(h, NET_REVOKE, r.can_revoke);
     enable(h, NET_ISSUE, r.gateway.online());
+    enable(h, QUICK_CONNECT, r.gateway.online());
     update_button(h);
     if r.gateway.online() && r.outbound.can_apply {
         NET_EGRESS
@@ -280,10 +279,10 @@ fn confirmation(r: &Report, change: Change) -> String {
     if matches!(change, Change::AllowAdmin | Change::AllowBoth)
         && let Some(port) = r.pod.admin_port
     {
-        ports.push(format!("{}    TCP {port}", t("관리 화면", "Admin page")))
+        ports.push(format!("{}    TCP {port}", t("웹 화면", "Admin page")))
     }
     let names = ports.join("\n");
-    t(&format!("‘{name}’에서 이 PC의 접속을 허용할까요?\n\n접속 IP    {client}\n서버 IP    {addr}\n{names}\n\n이 IP에만 UFW 전달 규칙을 저장합니다. 이 IP가 다른 기기에 재할당되면 그 기기도 포트에 접속할 수 있습니다. 장치 인증과 관리자 로그인은 계속 필요합니다."),
+    t(&format!("‘{name}’에서 이 PC의 접속을 허용할까요?\n\n접속 IP    {client}\n서버 IP    {addr}\n{names}\n\n이 IP에만 UFW 전달 규칙을 저장합니다. 이 IP가 다른 기기에 재할당되면 그 기기도 포트에 접속할 수 있습니다. 장치 인증과 웹 인증은 계속 필요합니다."),
         &format!("Allow this PC to reach {name}?\n\nSource IP    {client}\nServer IP    {addr}\n{names}\n\nUFW will save rules limited to this IP. Another PC assigned the same address could reach these ports. Device and admin authentication still apply.")).to_owned()
 }
 
@@ -540,6 +539,16 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
             );
             setup::handle(h, TO_ISSUE)?;
         }
+        QUICK_CONNECT => {
+            let report = current(h)
+                .filter(|r| r.gateway.online() && !r.certificate.is_empty())
+                .context(t(
+                    "선택한 Pod 연결을 다시 검사하세요.",
+                    "Check the selected Pod again.",
+                ))?;
+            let allow_web = report.admin.is_some_and(Endpoint::online);
+            pod::pair(h, report, allow_web)?;
+        }
         _ => {}
     }
     Ok(())
@@ -644,8 +653,8 @@ pub(super) fn render_outbound(h: HWND) -> i32 {
             "HTTPS is reachable. Run a live Codex test from the check page.",
         ),
         "owner" => t(
-            "일반 계정으로는 검사만 가능합니다. 서버 관리자에게 허용을 요청하세요.",
-            "This account can inspect only. Contact the server administrator.",
+            "일반 계정으로는 검사만 가능합니다. 서버에서 허용이 필요합니다.",
+            "This account can inspect only. Check access on the server.",
         ),
         "proxy" => t(
             "Pod에 별도 프록시가 있어 직접 통신 규칙을 추가하지 않습니다.",
