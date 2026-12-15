@@ -491,22 +491,56 @@ pod=$1
 device=$2
 port=$3
 web=$4
+linked=${5:-}
 tmp=$(mktemp -d "$HOME/.caveman-pair.XXXXXXXX") || exit 121
 trap 'rm -f -- "$tmp/device.caveconn"; rmdir -- "$tmp"' EXIT
 set -- "$HOME/.local/bin/caveman-client" issue "$pod" "$device" --out "$tmp/device.caveconn" --port "$port" --password-stdin
 if [ "$web" = yes ];then set -- "$@" --admin;fi
+if [ -n "$linked" ];then set -- "$@" --same-user-as "$linked";fi
 "$@" >/dev/null
 cat "$tmp/device.caveconn"
 "#;
-pub fn pair(
+pub(crate) enum PairAccess<'a> {
+    Personal { web: bool },
+    SameUser(&'a str),
+}
+
+/// Only an authenticated owner on the Pod host can confirm an original
+/// registration. A remote child or a revoked entry must never authorize this.
+pub(crate) fn has_registration(host: &str, owner: &str, pod: &Pod, device: &str) -> Result<bool> {
+    ensure!(
+        admin::device_id(device)
+            && admin::pod(&pod.name)
+            && !owner.is_empty()
+            && admin::owner(owner),
+        "Invalid registration check"
+    );
+    let cmd = admin::command(Action::Devices, &pod.name, "", "", false).context(invalid_reply())?;
+    let raw = execute(host, owner, &cmd, Action::Devices, Zeroizing::default())?;
+    let rows: Value = serde_json::from_slice(&raw).context(invalid_reply())?;
+    let mut entries = rows
+        .as_array()
+        .context(invalid_reply())?
+        .iter()
+        .filter(|item| item["device"] == device);
+    Ok(entries.next().is_some_and(|row| row["revoked"] == false) && entries.next().is_none())
+}
+pub(crate) fn pair(
     host: &str,
     owner: &str,
     pod: &Pod,
     device: &str,
     port: u16,
-    web: bool,
+    access: PairAccess<'_>,
     password: &str,
 ) -> Result<Vec<u8>> {
+    let (web, linked) = match access {
+        PairAccess::Personal { web } => (web, ""),
+        PairAccess::SameUser(id) => {
+            ensure!(admin::device_id(id) && id != device, "Invalid group device");
+            (false, id)
+        }
+    };
     ensure!(
         admin::destination(host)
             && !owner.is_empty()
@@ -520,7 +554,7 @@ pub fn pair(
         "Invalid enrollment"
     );
     let command = format!(
-        "{} {} {device} {port} {}",
+        "{} {} {device} {port} {} {linked}",
         as_owner(owner, PAIR)?,
         pod.name,
         if web { "yes" } else { "no" }

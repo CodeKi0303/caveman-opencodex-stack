@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
+pub(super) mod recovery;
 const AGENT: &str = include_str!("../pc_agent.py");
 const RUN: &str = r#"import sys; b=sys.stdin.buffer; src=b.read(int(b.readline(10))); exec(compile(src,"<control-room>","exec"))"#;
 
@@ -273,7 +274,7 @@ pub(super) fn reason(code: &str) -> &'static str {
             "Codex did not accept the managed settings.",
         ),
         "wrong_user" => t(
-            "현재 사용자의 등록 기기가 아닙니다. 대상 계정이나 활성 연결을 확인하세요.",
+            "Linux 기기의 사용자 등록이 다릅니다. 기기 추가에서 SSH 계정과 기존 등록을 확인하세요.",
             "This PC is not registered to the active user. Check the destination account and profile.",
         ),
         "different_server" => t(
@@ -553,10 +554,10 @@ pub(super) fn populate(h: HWND, discovered: Vec<String>) {
         .into_iter()
         .map(|d| format!("WSL · {d}"))
         .collect();
-    if let Ok(profile) = client::load() {
-        for address in client::remote_pc::recent(&profile).unwrap_or_default() {
-            if target_from(&address).is_ok() && !names.contains(&address) {
-                names.push(address)
+    if let Some(profile) = &desktop::current().account {
+        for address in &profile.recent {
+            if target_from(address).is_ok() && !names.contains(address) {
+                names.push(address.clone())
             }
         }
     }
@@ -739,6 +740,11 @@ fn perform(
     } else {
         q["version"] = json!(requested);
     }
+    if matches!(task, Task::Status | Task::Install)
+        && let Some(note) = recovery::inspect(target, &p, &q)?
+    {
+        return Ok(note);
+    }
     let mut reply = if task == Task::Install {
         provision(target, &p, &scope, q)?
     } else if task == Task::Update
@@ -778,13 +784,17 @@ fn perform(
             ));
         }
     }
+    remember(&p, target, &reply)?;
+    Ok(summary)
+}
+fn remember(p: &client::Profile, target: &Target, reply: &Value) -> Result<()> {
     if reply["configured"] == true || reply.get("legacy").is_some() {
         let address = match target {
             Target::Wsl(_) => target.title(),
             Target::Ssh(host) => host.clone(),
         };
-        let _ = client::remote_pc::remember(&p, address.clone());
-        let mut cached = reports(&p);
+        client::remote_pc::remember(p, address.clone())?;
+        let mut cached = reports(p);
         if reply["configured"] == true {
             let mut state = serde_json::Map::new();
             for k in [
@@ -812,7 +822,7 @@ fn perform(
         }
         *REPORTS.lock().unwrap() = Some((Sha256::digest(p.key.as_bytes()).into(), cached));
     }
-    Ok(summary)
+    Ok(())
 }
 
 pub(super) fn version_ok(s: &str) -> bool {

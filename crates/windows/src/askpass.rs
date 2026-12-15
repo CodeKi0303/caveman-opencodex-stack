@@ -91,7 +91,7 @@ fn secret_dialog(host: &str, kind: Kind) -> Option<Zeroizing<String>> {
             ),
         ),
     };
-    let caption = wide(format!("Caveman  ·  {title}"));
+    let caption = wide(format!("CaveCodex Hub  ·  {title}"));
     let message = wide(format!("{host}\n{detail}"));
     let target = wide(format!("Caveman SSH/{host}"));
     let ui = CREDUI_INFOW {

@@ -1,0 +1,32 @@
+#pragma code_page(65001)
+101 ICON "assets/hub.ico"
+102 ICON "assets/online.ico"
+103 ICON "assets/retry.ico"
+104 ICON "assets/offline.ico"
+105 ICON "assets/idle.ico"
+1 VERSIONINFO
+FILEVERSION 2,0,0,8
+PRODUCTVERSION 2,0,0,8
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x02L
+FILEOS 0x40004L
+FILETYPE 0x01L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "CaveCodex Hub contributors\0"
+      VALUE "FileDescription", HUB_DESCRIPTION
+      VALUE "ProductName", "CaveCodex Hub\0"
+      VALUE "InternalName", HUB_INTERNAL
+      VALUE "OriginalFilename", HUB_FILENAME
+      VALUE "FileVersion", HUB_VERSION
+      VALUE "ProductVersion", HUB_VERSION
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

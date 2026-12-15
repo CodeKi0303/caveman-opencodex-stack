@@ -142,9 +142,8 @@ body {
   display: inline-grid;
   place-items: center;
   border-radius: 8px;
-  background: var(--ink);
-  color: var(--paper);
-  font-size: 16px;
+  background: transparent center / contain no-repeat;
+  flex-shrink: 0;
   width: 29px;
   height: 29px;
   letter-spacing: -0.04em;
@@ -661,6 +660,15 @@ body {
   padding: 0;
   color: inherit;
   white-space: normal;
+}
+#root .foot.busy {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  color: var(--accentInk);
+  background: var(--tint);
+  max-height: 28vh;
+  overflow-y: auto;
 }
 #root .foot.fail {
   background: var(--warnbg);

@@ -1,0 +1,89 @@
+"""Create the CaveCodex Hub full Windows ZIP and the Alpha.7 overlay."""
+import argparse
+from hashlib import sha256
+from pathlib import Path
+import runpy
+import shutil
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[2]
+tools = runpy.run_path(str(Path(__file__).with_name("package-quick-setup.py")))
+digest, hashes, include = (tools[k] for k in ("digest", "hashes", "include"))
+require, safe_name = tools["require"], tools["safe_name"]
+PREVIOUS = "a85a2c8dfcbce33af08d9eb460ef66649ae5c92af88ce9b2df653438679aa6b3"
+TAG = "2.0.0-alpha.8"
+PREFIX = "CaveCodex-Hub-Alpha8"
+NAME = "CaveCodex Hub.exe"
+GUIDE = "docs/CAVECODEX-HUB.ko.md"
+
+
+def build(inputs):
+    require(digest(inputs.base) == PREVIOUS, "Use the published Alpha.7 Windows ZIP")
+    out = inputs.output.resolve(strict=True)
+    folder = out / (PREFIX + "-Windows")
+    full = folder.with_suffix(".zip")
+    patch = out / (PREFIX + "-from-Alpha7.zip")
+    sums = out / (PREFIX + "-SHA256SUMS.txt")
+    for item in (folder, full, patch, sums):
+        require(not item.exists() and not item.is_symlink(), "Use a new destination")
+    source = ROOT / "crates/windows"
+    gui = (inputs.bin / "ControlRoom.exe").read_bytes()
+    bridge = (inputs.bin / "Bridge.exe").read_bytes()
+    mark = (source / "assets/hub.ico").read_bytes()
+    for exe in (gui, bridge):
+        require(exe.startswith(b"MZ") and "CaveCodex Hub".encode("utf-16le") in exe, "Missing branding")
+        require(TAG.encode("utf-16le") in exe, "Binary version mismatch")
+        require(not any(b in exe.lower() for b in
+                        (b":\\users\\", b":/users/", b"winlab-v2\\target", b"approved-owner-link-on-existing-pod",
+                         b"fixture-only-test-state", b"caveman_test_cli_bundle")), "Use a remapped release build")
+    for resource in ("src/pc_agent.py", "src/control/surface/app.js", "src/control/surface/app.css",
+                     "src/bootstrap.sh", "assets/hub-64.png"):
+        require((source / resource).read_bytes() in gui, "Rebuild ControlRoom after editing " + resource)
+    for pin in (tools["IMAGE_SHA"], tools["TOOLS_SHA"], *tools["CLI"].values()):
+        require(pin.encode() in gui, "Missing package pin")
+    guide = (ROOT / GUIDE).read_bytes().replace(b"\r\n", b"\n")
+    require(TAG.encode() in guide, "Verify the Windows guide")
+    files = {NAME: gui, "ControlRoom.exe": gui, "Bridge.exe": bridge,
+             "CaveCodex Hub.ico": mark, GUIDE: guide, "START-HERE.ko.md": guide}
+    for doc in ("README.md", "CHANGELOG.md", "docs/QUICK-SETUP.ko.md", "docs/V2-WINDOWS.md"):
+        files[doc] = (ROOT / doc).read_bytes().replace(b"\r\n", b"\n")
+    with ZipFile(inputs.base) as base:
+        prior = hashes(base)
+        require(prior["server.oci.tar"] == tools["IMAGE_SHA"] and
+                prior[tools["LINUX"]] == tools["TOOLS_SHA"], "Unexpected server files")
+        require(all(prior[k] == v for k, v in tools["CLI"].items()), "Unexpected platform archives")
+        expected = prior | {n: sha256(b).hexdigest() for n, b in files.items()}
+        folder.mkdir()
+        with ZipFile(full, "x") as archive, ZipFile(patch, "x") as overlay:
+            for name in sorted(expected):
+                safe_name(name)
+                path = folder / name
+                require(path.resolve().is_relative_to(folder), name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("xb") as dest:
+                    if name in files:
+                        dest.write(files[name])
+                    else:
+                        with base.open(name) as original:
+                            shutil.copyfileobj(original, dest, 1024**2)
+                require(digest(path) == expected[name], name)
+                include(archive, name, path)
+                if name in files:
+                    include(overlay, name, path)
+    with ZipFile(full) as archive, ZipFile(patch) as overlay:
+        checks = hashes(overlay)
+        require(hashes(archive) == expected == prior | checks and checks.keys() == files.keys(),
+                "Patch and full ZIP content mismatch")
+    with sums.open("x", encoding="utf8", newline="\n") as f:
+        for file in (full, patch, folder / NAME, folder / "ControlRoom.exe",
+                     folder / "Bridge.exe", folder / "CaveCodex Hub.ico"):
+            print(digest(file), file.relative_to(out).as_posix(), sep="  ", file=f)
+    print("Verified", len(expected), "full files and", len(files), "patch files")
+    print("Windows ZIP", full.stat().st_size, "patch", patch.stat().st_size)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for option in ("base", "bin", "output"):
+        parser.add_argument("--" + option, type=Path, required=True)
+    build(parser.parse_args())

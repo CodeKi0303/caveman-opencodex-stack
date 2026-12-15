@@ -248,41 +248,32 @@ fn icon(hwnd: HWND, state: Status, operation: u32, notify: bool) {
         }
         return;
     }
-    let color = match state {
-        Online => 0xff16ac72u32,
-        Retry | Warning | Ready => 0xfff4ae31,
-        Offline | Rejected | RestoreFailed | Restored => 0xffd9414c,
-        s if s.local_failure() => 0xffd9414c,
-        _ => 0xff8796aa,
+    let resource = match state {
+        Online => 102,
+        Retry | Warning | Ready => 103,
+        Offline | Rejected | RestoreFailed | Restored => 104,
+        s if s.local_failure() => 104,
+        _ => 105,
     };
-    let mut pixels = [0u32; 16 * 16];
-    let mut mask = [0xff; 32];
-    for y in 0..16i32 {
-        for x in 0..16i32 {
-            let r = (2 * x - 15).pow(2) + (2 * y - 15).pow(2);
-            if r <= 216 {
-                let i = (16 * y + x) as usize;
-                pixels[i] = if (41..=91).contains(&r) && !(x >= 9 && (6..=9).contains(&y)) {
-                    0xffffffff
-                } else {
-                    color
-                };
-                mask[i / 8] &= !(0x80 >> (i % 8));
-            }
+    unsafe {
+        let module = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+        let size = GetSystemMetrics(SM_CXSMICON).max(16);
+        data.hIcon = LoadImageW(
+            module,
+            resource as usize as *const u16,
+            IMAGE_ICON,
+            size,
+            size,
+            0,
+        );
+        if data.hIcon.is_null() {
+            data.hIcon = CopyIcon(LoadIconW(null_mut(), IDI_APPLICATION));
         }
     }
-    data.hIcon = unsafe {
-        CreateIcon(
-            null_mut(),
-            16,
-            16,
-            1,
-            32,
-            mask.as_ptr(),
-            pixels.as_ptr().cast(),
-        )
-    };
-    copy(&mut data.szTip, &format!("Caveman • {}", describe(state)));
+    copy(
+        &mut data.szTip,
+        &format!("CaveCodex Hub • {}", describe(state)),
+    );
     if notify {
         let text = match state {
             Warning => t(
@@ -312,7 +303,7 @@ fn icon(hwnd: HWND, state: Status, operation: u32, notify: bool) {
             } else {
                 NIIF_WARNING
             };
-            copy(&mut data.szInfoTitle, "Caveman");
+            copy(&mut data.szInfoTitle, "CaveCodex Hub");
             copy(&mut data.szInfo, text);
         }
     }
@@ -334,7 +325,7 @@ fn menu(hwnd: HWND) {
         let mut p = POINT::default();
         GetCursorPos(&mut p);
         for (id, text) in [
-            (1, t("제어창 열기", "Open Control Room")),
+            (1, t("CaveCodex Hub 열기", "Open CaveCodex Hub")),
             (2, t("다시 연결", "Reconnect")),
             (3, t("브리지 종료", "Exit Bridge")),
         ] {
@@ -465,7 +456,7 @@ pub fn run() {
         std::process::exit(stop());
     }
     language();
-    let hwnd = match window(BRIDGE, "Caveman Bridge", Some(proc), None) {
+    let hwnd = match window(BRIDGE, "CaveCodex Hub Bridge", Some(proc), None) {
         Ok(h) if h.is_null() => return,
         Ok(h) => h,
         Err(e) => return info(null_mut(), &e.to_string()),

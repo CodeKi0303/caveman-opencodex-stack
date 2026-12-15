@@ -1,4 +1,6 @@
-# Windows에서 Caveman v2 사용하기
+# Windows에서 CaveCodex Hub 사용하기
+
+[Alpha.8 시작과 기존 Linux 기기 연결](CAVECODEX-HUB.ko.md) · 기존 ControlRoom.exe도 사용할 수 있습니다.
 
 [빠른 연결 안내](QUICK-SETUP.ko.md) · [개인 Pod 설치와 공유 모델](PERSONAL.md)
 

@@ -156,6 +156,40 @@ def verify_owner(a,state):
     elif not state.get("scope"):
         raise Problem("wrong_user")
 
+def inspect_binding(a):
+    # A read-only preflight before any installers or credentials are sent.
+    # Only the same SSH account on the same pinned Pod can offer a link.
+    legacy=HOME/".config/caveman-client"
+    if not MARK.exists():
+        need(not MARK.is_symlink(),"unsafe")
+        if (legacy/"active").is_file():
+            return {"binding":"manual"}
+        return {"binding":"new"}
+    need(ROOT.resolve()==ROOT and MARK.resolve()==MARK and MARK.stat().st_uid==UID
+         and ROOT.stat().st_uid==UID and not ROOT.stat().st_mode&0o077,"unsafe")
+    state=read_json(MARK)
+    need(state.get("kind")=="caveman.control.1" and state.get("uid")==UID,"conflict")
+    try:
+        verify_owner(a,state)
+    except Problem as reason:
+        if str(reason)!="wrong_user" or not state.get("device"):raise
+        device=name(state["device"])
+        need(state.get("fingerprint")==a["fingerprint"] and state.get("ip")==a["ip"]
+             and state.get("port")==a["port"] and state.get("auth")==a["auth"],"different_server")
+        need(STORE.resolve()==STORE and (STORE/"profiles").resolve()==STORE/"profiles" and
+             not (STORE/"active").is_symlink() and (STORE/"active").read_text().strip()==device,"identity")
+        profile=read_json(STORE/"profiles"/(device+".json"))
+        need(profile.get("name")==device and profile.get("mode")==a["auth"] and
+             profile.get("url")==f"https://{a['ip']}:{a['port']}" and
+             hashlib.sha256(ssl.PEM_cert_to_DER_cert(profile["ca_pem"])).hexdigest()==a["fingerprint"],"identity")
+        # Only identify ordinary, directly registered devices for the account
+        # that also owns a local Pod. A delegated device cannot issue access.
+        if (re.fullmatch(r"pc[wl][0-9a-f]{24}",device) or
+            not (HOME/".local/share/caveman/instances").is_dir()):
+            return {"binding":"other"}
+        return {"binding":"owner","account":ACCOUNT.pw_name,"device":device}
+    return {"binding":"current","has_cli":bool(state.get("version"))}
+
 def get_npm(path,limit,dest=None):
     c=http.client.HTTPSConnection(ENDPOINT,context=ssl.create_default_context(),timeout=55)
     try:
@@ -821,6 +855,7 @@ def dispatch():
     op=a["op"]
     need(re.fullmatch("[a-f0-9]{64}",a.get("scope","")) and
          re.fullmatch("[a-f0-9]{64}",a.get("fingerprint","")) and isinstance(a.get("allowed"),list),"identity")
+    if op=="check-binding":return inspect_binding(a)
     if not MARK.exists() and (HOME/".config/caveman-client/active").is_file():
         legacy_home=HOME/".config/caveman-client"
         active=name((legacy_home/"active").read_text().strip())

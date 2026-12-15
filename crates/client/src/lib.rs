@@ -649,18 +649,76 @@ pub fn diagnostic_catalog(p: &Profile) -> Result<Value> {
 pub fn diagnostic_model() -> Option<String> {
     settings::selected_model()
 }
-/// Desktop summary for the chosen model. Read only the catalog already
-/// saved by this client. No model or account request is issued by opening it.
+/// Display metadata only. Atomic catalog replacement changes the file stamp.
+/// Cache just one small result, never the full model document or credentials.
+#[cfg(windows)]
+#[derive(PartialEq)]
+struct SummaryKey {
+    path: PathBuf,
+    slug: String,
+    bytes: u64,
+    written: std::time::SystemTime,
+    created: Option<std::time::SystemTime>,
+}
+
+#[cfg(windows)]
+struct SummaryEntry {
+    key: SummaryKey,
+    value: Option<Value>,
+    read_at: std::time::Instant,
+}
+
 #[cfg(windows)]
 pub fn cached_model_summary(p: &Profile, slug: &str) -> Option<Value> {
     label(&p.name).ok()?;
-    let path = root().ok()?.join(format!("catalog-{}.json", p.name));
+    read_model_summary(root().ok()?.join(format!("catalog-{}.json", p.name)), slug)
+}
+
+#[cfg(windows)]
+fn read_model_summary(path: PathBuf, slug: &str) -> Option<Value> {
+    static LAST: std::sync::Mutex<Option<SummaryEntry>> = std::sync::Mutex::new(None);
     let meta = fs::symlink_metadata(&path).ok()?;
     if !meta.is_file() || meta.len() > 16 * 1024 * 1024 {
         return None;
     }
-    let doc: Value =
-        serde_json::from_reader(fs::File::open(path).ok()?.take(16 * 1024 * 1024)).ok()?;
+    let key = SummaryKey {
+        path,
+        slug: slug.to_owned(),
+        bytes: meta.len(),
+        written: meta.modified().ok()?,
+        created: meta.created().ok(),
+    };
+    if let Some(previous) = LAST.lock().ok()?.as_ref()
+        && previous.key == key
+        && previous.read_at.elapsed() < std::time::Duration::from_secs(30)
+    {
+        return previous.value.clone();
+    }
+    let value = read_summary_bounded(fs::File::open(&key.path).ok()?, key.bytes, slug);
+    *LAST.lock().ok()? = Some(SummaryEntry {
+        key,
+        value: value.clone(),
+        read_at: std::time::Instant::now(),
+    });
+    value
+}
+
+#[cfg(windows)]
+fn read_summary_bounded(file: impl Read, size: u64, slug: &str) -> Option<Value> {
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    if size > LIMIT {
+        return None;
+    }
+    // serde_json's IoRead uses Read::bytes, which issues one Windows syscall
+    // per byte on an unbuffered file. Read into a bounded slice once instead.
+    let mut file = file;
+    let mut bytes = vec![0u8; size as usize];
+    file.read_exact(&mut bytes).ok()?;
+    // Recheck the end in case another writer replaced or extended the file.
+    if file.read(&mut [0u8]).ok()? != 0 {
+        return None;
+    }
+    let doc: Value = serde_json::from_slice(&bytes).ok()?;
     let row = doc["models"]
         .as_array()?
         .iter()
@@ -715,6 +773,53 @@ fn sync_catalog(p: &Profile, required: Option<&str>) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn catalog_display_reads_blocks_and_detects_a_replaced_catalog() -> Result<()> {
+        struct Count<'a> {
+            raw: &'a [u8],
+            calls: usize,
+        }
+        impl std::io::Read for Count<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                self.calls += 1;
+                self.raw.read(out)
+            }
+        }
+        let doc = serde_json::to_vec(
+            &json!({"models":[{"slug":"test","base_instructions":"x".repeat(1_000_000),"context_window":128000,"default_reasoning_level":"low"}]}),
+        )?;
+        let mut source = Count {
+            raw: &doc,
+            calls: 0,
+        };
+        let first = read_summary_bounded(&mut source, doc.len() as u64, "test").unwrap();
+        assert_eq!(first["context"], 128000);
+        assert!(source.calls <= 4, "unexpected reads: {}", source.calls);
+        assert!(read_summary_bounded(&doc[..], doc.len() as u64 - 1, "test").is_none());
+        assert!(read_summary_bounded(&doc[..], 16 * 1024 * 1024 + 1, "test").is_none());
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("catalog.json");
+        fs::write(&path, &doc)?;
+        assert_eq!(
+            read_model_summary(path.clone(), "test"),
+            Some(first.clone())
+        );
+        assert_eq!(read_model_summary(path.clone(), "test"), Some(first));
+        assert!(read_model_summary(path.clone(), "other").is_none());
+        fs::write(
+            &path,
+            br#"{"models":[{"slug":"other","context_window":272000}]}"#,
+        )?;
+        assert_eq!(
+            read_model_summary(path.clone(), "other").unwrap()["context"],
+            272000
+        );
+        fs::remove_file(&path)?;
+        assert!(read_model_summary(path, "other").is_none());
+        Ok(())
+    }
+
     #[test]
     fn encrypted_file_rejects_modified_bytes_and_other_passwords() {
         let mut b = seal(b"only encrypted", "open sesame 2026").unwrap();

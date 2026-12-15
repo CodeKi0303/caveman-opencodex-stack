@@ -138,7 +138,7 @@ pub fn info(hwnd: HWND, text: &str) {
         MessageBoxW(
             hwnd,
             wide(text).as_ptr(),
-            wide("Caveman").as_ptr(),
+            wide("CaveCodex Hub").as_ptr(),
             MB_OK | MB_ICONINFORMATION,
         );
     }
@@ -149,15 +149,25 @@ pub fn confirm(hwnd: HWND, text: &str) -> bool {
         MessageBoxW(
             hwnd,
             wide(text).as_ptr(),
-            wide("Caveman").as_ptr(),
+            wide("CaveCodex Hub").as_ptr(),
             MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
         ) == IDYES
     }
 }
 
+fn bridge_class() -> &'static str {
+    // The explicit owner-link integration check talks to an already running
+    // release bridge. Other test binaries must remain isolated by default.
+    #[cfg(test)]
+    if std::env::var("CAVEMAN_PC_TEST").as_deref() == Ok("approved-owner-link-on-existing-pod") {
+        return "Caveman.Bridge.2";
+    }
+    BRIDGE
+}
+
 pub fn send(message: u32) -> Option<usize> {
     unsafe {
-        let hwnd = FindWindowW(wide(BRIDGE).as_ptr(), null());
+        let hwnd = FindWindowW(wide(bridge_class()).as_ptr(), null());
         let mut result = 0;
         if hwnd.is_null()
             || SendMessageTimeoutW(
@@ -180,7 +190,7 @@ pub fn send(message: u32) -> Option<usize> {
 pub fn bridge_pid() -> Option<u32> {
     let mut pid = 0;
     unsafe {
-        let h = FindWindowW(wide(BRIDGE).as_ptr(), null());
+        let h = FindWindowW(wide(bridge_class()).as_ptr(), null());
         if h.is_null() || GetWindowThreadProcessId(h, &mut pid) == 0 {
             return None;
         }
@@ -247,6 +257,18 @@ pub fn describe(status: Status) -> &'static str {
     }
 }
 
+/// Resource icons loaded via LoadIcon are shared for the lifetime of this module.
+fn app_icon(module: HINSTANCE) -> HICON {
+    unsafe {
+        let icon = LoadIconW(module, 101usize as *const u16);
+        if icon.is_null() {
+            LoadIconW(null_mut(), IDI_APPLICATION)
+        } else {
+            icon
+        }
+    }
+}
+
 /// Keep the named mutex for the life of this GUI process. Names are local to
 /// the current logon session. No IPC message contains a path or a credential.
 pub fn window(
@@ -297,7 +319,7 @@ pub fn window(
             hInstance: instance,
             lpszClassName: class_name.as_ptr(),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            hIcon: app_icon(instance),
             hbrBackground: (COLOR_BTNFACE + 1) as _,
             ..Default::default()
         };
@@ -328,6 +350,20 @@ pub fn window(
         );
         if hwnd.is_null() {
             return Err(std::io::Error::last_os_error().into());
+        }
+        for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let px = GetSystemMetrics(metric);
+            let icon = LoadImageW(
+                instance,
+                101usize as *const u16,
+                IMAGE_ICON,
+                px,
+                px,
+                LR_SHARED,
+            );
+            if !icon.is_null() {
+                SendMessageW(hwnd, WM_SETICON, which as usize, icon as isize);
+            }
         }
         Ok(hwnd)
     }

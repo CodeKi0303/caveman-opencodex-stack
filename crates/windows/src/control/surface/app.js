@@ -75,7 +75,7 @@
   }
   function send(cmd, fields = {}, next = '') {
     if (busy || s.busy || pending) return;
-    pending = { cmd, next, fromSub: sub };
+    pending = { cmd, next, fromSub: sub, target };
     const wire = JSON.stringify({ page: s.page, epoch: s.epoch, cmd, fields });
     document.querySelectorAll('input[type=password]').forEach((input) => (input.value = ''));
     window.ipc.postMessage(wire);
@@ -498,7 +498,7 @@
         : field(9);
     append(
       m,
-      head((other ? kind(target) : 'Windows') + '  /  ' + sys(), name, status(note, online)),
+      head((other ? kind(target) : 'Windows') + '  /  ' + sys(), name, status(note, !!online)),
       separator(),
     );
     if (!p) {
@@ -738,6 +738,62 @@
         ),
       ),
       hint(t('WSL과 Linux는 한 목록에서 관리합니다.', 'Manage WSL and Linux from the same list.')),
+    );
+  }
+  function groupRecovery(m) {
+    const r = s.recovery;
+    if (!r || r.host !== target) {
+      addDevice(m);
+      return;
+    }
+    append(
+      m,
+      head(
+        r.pod,
+        t('기존 Linux 기기와 연결', 'Link an existing Linux device'),
+        back(() => show('add')),
+      ),
+      row(t('Linux 계정', 'Linux account'), r.host, r.account),
+      row(t('이미 연결된 기기', 'Registered device'), r.device, status(t('등록됨', 'Registered'))),
+      box(
+        t('이 PC와 사용자 그룹이 다릅니다', 'Different user groups'),
+        t(
+          '내 기기라면 이 Windows PC를 Linux 기기의 그룹에 추가하세요. 기기 목록과 모델 설정을 함께 관리할 수 있습니다.',
+          'If both devices are yours, join this Windows PC to the Linux group to manage the devices and model settings together.',
+        ),
+      ),
+      hint(
+        t(
+          'Linux 설정과 로그인은 유지됩니다. 기존 Windows 등록은 저장된 연결에 남습니다.',
+          'Linux settings and sign-in stay in place. The previous Windows profile remains saved.',
+        ),
+      ),
+      r.web
+        ? hint(
+            t(
+              '웹 편집 권한은 기존 프로필에 남습니다.',
+              'Dashboard editing stays on your previous profile.',
+            ),
+          )
+        : null,
+      buttons(
+        btn(
+          t('다른 계정 선택', 'Change login'),
+          () => {
+            target = '';
+            show('ssh-pc');
+          },
+          'flat',
+        ),
+        act(
+          t('이 PC를 같은 그룹에 추가…', 'Join this PC to the group…'),
+          588,
+          'main',
+          () => ({}),
+          'remote',
+          disabled(303),
+        ),
+      ),
     );
   }
   function newDevice(m) {
@@ -1343,7 +1399,7 @@
     root.replaceChildren(
       div(
         'window',
-        n('header', 'top', div('brand inline', n('span', 'monogram', 'C'), 'Caveman')),
+        n('header', 'top', div('brand inline', n('span', 'monogram'), 'CaveCodex Hub')),
         m,
         footer(),
       ),
@@ -1963,7 +2019,7 @@
     root.replaceChildren(
       div(
         'window',
-        n('header', 'top', div('brand inline', n('span', 'monogram', 'C'), 'Caveman')),
+        n('header', 'top', div('brand inline', n('span', 'monogram'), 'CaveCodex Hub')),
         m,
         stamp,
       ),
@@ -2280,7 +2336,7 @@
     append(
       m,
       head(
-        'Caveman ' + s.version,
+        'CaveCodex Hub ' + s.version,
         t('제어창 설정', 'Control Room settings'),
         back(() => show('')),
       ),
@@ -2326,7 +2382,8 @@
                 : message;
       f = div(
         'foot',
-        about || t('필요할 때 왼쪽 위 Caveman에서 설정을 확인하세요.', 'Open Caveman for settings.'),
+        about ||
+          t('필요할 때 왼쪽 위 CaveCodex Hub에서 설정을 확인하세요.', 'Open CaveCodex Hub for settings.'),
       );
     }
     f.setAttribute('role', s.failed ? 'alert' : 'status');
@@ -2355,8 +2412,8 @@
       ([17, 19, 530, 27, 571].includes(s.page) || s.page === 12);
     const stage = div('window');
     const brand = btn('', () => show(sub === 'settings' ? '' : 'settings'), 'brand inline');
-    brand.setAttribute('aria-label', t('Caveman 설정', 'Caveman settings'));
-    brand.replaceChildren(n('span', 'monogram', 'C'), n('span', '', 'Caveman'));
+    brand.setAttribute('aria-label', t('CaveCodex Hub 설정', 'CaveCodex Hub settings'));
+    brand.replaceChildren(n('span', 'monogram'), n('span', '', 'CaveCodex Hub'));
     const top = n('header', 'top', brand);
     if (shell)
       top.append(btn(t('서버  ·  ', 'Server  ·  ') + sys() + '  ›', server, 'server', false, 'server'));
@@ -2366,6 +2423,7 @@
     else if (sub === 'server') serverPage(m);
     else if (sub === 'tools') tools(m);
     else if (sub === 'probe' && p) requestPage(m);
+    else if (sub === 'recover' && s.page === 12) groupRecovery(m);
     else if (sub === 'add') addDevice(m);
     else if (sub === 'wsl' || sub === 'ssh-pc') newDevice(m);
     else if (sub === 'choice' && s.group) modelChoice(m);
@@ -2399,7 +2457,13 @@
         571: models,
       }[s.page];
       if (page) page(m);
-      else append(m, head('Caveman', field(13)), hint(field(14)), buttons(act(t('이 PC로', 'This PC'), 7)));
+      else
+        append(
+          m,
+          head('CaveCodex Hub', field(13)),
+          hint(field(14)),
+          buttons(act(t('이 PC로', 'This PC'), 7)),
+        );
     }
     stage.append(footer());
     if (s.busy) {
@@ -2425,6 +2489,40 @@
       s.profile?.applied,
     ].join('|');
   }
+  // A background poll can arrive after pointerdown but before click. Keep
+  // the existing DOM alive until the gesture is over. Never use a poll as
+  // the acknowledgement of an IPC command still waiting for its response.
+  let gesture = false,
+    deferredPoll = null;
+  function endGesture() {
+    gesture = false;
+    if (deferredPoll)
+      requestAnimationFrame(() => {
+        if (!gesture && deferredPoll) {
+          const next = deferredPoll;
+          deferredPoll = null;
+          if (!pending && !busy) window.caveman(next);
+        }
+      });
+  }
+  document.addEventListener(
+    'pointerdown',
+    () => {
+      gesture = true;
+    },
+    true,
+  );
+  document.addEventListener('pointerup', endGesture, true);
+  document.addEventListener('pointercancel', endGesture, true);
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === ' ' || e.key === 'Enter') gesture = true;
+    },
+    true,
+  );
+  document.addEventListener('keyup', endGesture, true);
+  window.addEventListener('blur', endGesture);
   function refresh(current) {
     if (
       !s ||
@@ -2445,6 +2543,14 @@
     return false;
   }
   window.caveman = (state) => {
+    if (state.passive) {
+      if (pending || busy) return;
+      if (gesture && s?.page === state.page && s?.profile?.name === state.profile?.name) {
+        deferredPoll = state;
+        return;
+      }
+    }
+    deferredPoll = null;
     if (refresh(state)) return;
     const before = s?.page,
       oldKey = s ? profileKey() : '';
@@ -2470,7 +2576,7 @@
       if (footerArea) {
         footerArea.replaceWith(footer());
         root.querySelectorAll('main,nav,header').forEach((e) => (e.inert = true));
-        root.querySelector('.foot')?.scrollIntoView({ block: 'nearest' });
+        root.querySelector('.foot')?.setAttribute('role', 'status');
       } else render();
       return;
     }
@@ -2494,6 +2600,11 @@
           [513, 574, 539, 216, 217, 219, 306, 307, 308, 309, 310, 311, 111, 113, 245, 573].includes(cmd)
         )
           sub = current.fromSub;
+        if (s.page === 12 && [303, 306].includes(cmd) && s.recovery?.host === target) sub = 'recover';
+        if (cmd === 588 && s.page === 12) {
+          target = current.target;
+          sub = s.recovery?.host === target ? 'recover' : 'remote';
+        }
         if (cmd === 513 && wasBusy && !s.failed) lastCheck = profileKey();
         if ([534, 577, 578, 579].includes(cmd) && !wasBusy) sub = 'login';
       }

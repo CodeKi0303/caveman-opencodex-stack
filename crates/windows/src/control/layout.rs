@@ -44,7 +44,8 @@ impl Form {
             0
         };
         let font = match id {
-            HEADER | TITLE => self.title,
+            HEADER => self.title,
+            TITLE => self.heading,
             STATE
             | NOTICE
             | POD_CAPTION
@@ -149,7 +150,13 @@ impl Form {
     }
     pub fn build(&mut self) {
         self.page = 0;
-        self.add(TITLE, "STATIC", "Caveman", [22, 22, 164, 37], SS_NOPREFIX);
+        self.add(
+            TITLE,
+            "STATIC",
+            "CaveCodex Hub",
+            [22, 22, 164, 37],
+            SS_NOPREFIX,
+        );
         self.add(STATE, "STATIC", "", [23, 64, 166, 50], SS_NOPREFIX);
         self.label(40, 24, 122, 154, t("내 기기", "MY DEVICES"));
         self.button(LOCAL, 12, 148, 172, t("이 PC", "This PC"));
@@ -1445,7 +1452,8 @@ pub(super) fn present(h: HWND, page: i32) {
         ACCESS => (t("장치 및 로그인", "Devices and login"), "", 220),
         MAINTENANCE => (t("서버 업데이트", "Server updates"), "", IMAGE),
         _ => {
-            let current = client::load().ok();
+            let live = desktop::current();
+            let current = live.account.as_ref();
             set(
                 h,
                 PC_USER,

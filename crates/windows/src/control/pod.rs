@@ -121,7 +121,15 @@ pub(super) fn pair_verified(
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
         .local_addr()?
         .port();
-    let envelope = ssh::pair(&target.host, &target.owner, pod, &id, port, web, &password)?;
+    let envelope = ssh::pair(
+        &target.host,
+        &target.owner,
+        pod,
+        &id,
+        port,
+        ssh::PairAccess::Personal { web },
+        &password,
+    )?;
     let mut imported = false;
     let result = switch_prepared(true, || {
         let p = client::import_checked(&envelope, &password, |p| {

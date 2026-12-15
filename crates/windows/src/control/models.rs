@@ -18,12 +18,13 @@ pub(super) struct Snapshot {
 }
 static GROUP: Mutex<Option<Snapshot>> = Mutex::new(None);
 pub(super) fn display_group() -> Option<Value> {
-    let profile = client::load().ok()?;
+    let live = desktop::current();
+    let profile = live.account.as_ref()?;
     GROUP
         .lock()
         .ok()?
         .as_ref()
-        .filter(|g| g.key == identify(&profile))
+        .filter(|g| g.key == profile.key_id)
         .map(|g| g.group.clone())
 }
 #[cfg(test)]
@@ -33,7 +34,7 @@ pub(super) fn fixture_group(group: Value) -> Snapshot {
         group,
     }
 }
-fn identify(p: &client::Profile) -> [u8; 32] {
+pub(super) fn identify(p: &client::Profile) -> [u8; 32] {
     let mut h = Sha256::new();
     for field in [&p.name, &p.url, &p.key] {
         h.update(field.as_bytes());

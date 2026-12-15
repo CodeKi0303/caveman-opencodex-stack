@@ -52,11 +52,13 @@ impl HasWindowHandle for Parent {
 fn html() -> String {
     let js = SCRIPT.replace("\r\n", "\n");
     let hash = STANDARD.encode(Sha256::digest(js.as_bytes()));
+    let mark = STANDARD.encode(include_bytes!("../../assets/hub-64.png"));
     format!(
         r#"<!doctype html><html lang="ko"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-{hash}'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; connect-src 'none'">
-<title>Caveman</title><style>{CSS}</style></head><body><div id="root"></div><script>{js}</script></body></html>"#
+<title>CaveCodex Hub</title><style>{CSS}
+#root .monogram{{background-image:url(data:image/png;base64,{mark});background-size:contain}}</style></head><body><div id="root"></div><script>{js}</script></body></html>"#
     )
 }
 pub(super) fn active() -> bool {
@@ -95,6 +97,11 @@ fn queue(h: usize, msg: String) {
         return;
     }
     if input.len() > 262144 || BUSY.load(Ordering::Relaxed) || PROCESSING.get() {
+        // A click racing a completion still needs a response or the renderer
+        // will wait forever with all its commands gated on pending.
+        unsafe {
+            PostMessageW(h as HWND, RENDER, 1, 0);
+        }
         return;
     }
     PENDING.with_borrow_mut(|pending| {
@@ -184,6 +191,9 @@ pub(super) fn start(h: HWND) -> Result<()> {
     }
     resize(h);
     Ok(())
+}
+pub(super) fn input_pending() -> bool {
+    PROCESSING.get() || PENDING.with_borrow(Option::is_some)
 }
 pub(super) fn initialized() -> bool {
     READY.get() && RENDERED.get() != 0
@@ -324,18 +334,8 @@ fn snapshot(h: HWND) -> Value {
             child = GetWindow(child, GW_HWNDNEXT);
         }
     }
-    let p = client::load().ok();
-    let profile=p.as_ref().map(|p|{
-        let applied=client::is_applied().unwrap_or(false);
-        let selected=client::diagnostic_model();
-        let metadata=if page==DASH && applied{
-            selected.as_deref().and_then(|slug|client::cached_model_summary(p,slug))
-        }else{None};
-        json!({"name":p.name,"url":p.url,"port":p.port,"mode":p.mode,"web":p.admin_port.filter(|_|p.admin_key.is_some()),
-        "compression":p.compression,"applied":applied,"claude":applied&&!client::managed_codex_only().unwrap_or(true),
-        "model":selected,"metadata":metadata,"recent":client::remote_pc::recent(p).unwrap_or_default(),"online":matches!(status(),Status::Ready|Status::Online),
-        "remote":pc::reports(p)})
-    });
+    let live = desktop::current();
+    let profile = live.profile();
     let pods=(0..setup::count().unwrap_or_default()).filter_map(|n|{
         let pod=setup::pod_at(n)?;
         Some(json!({"name":pod.name,"endpoint":pod.endpoint(),"port":pod.port,"web":pod.admin_port,
@@ -353,6 +353,7 @@ fn snapshot(h: HWND) -> Value {
     json!({
         "page":page,"ko":t("ko","en")=="ko","version":env!("CARGO_PKG_VERSION"),"busy":BUSY.load(Ordering::Relaxed),
         "bundle":crate::image::TAG,"oauth":oauth::phase(),
+        "recovery":pc::recovery::visible(),
         "deviceOAuth":oauth::device(),"windowsSigned":win_cli::signed(),"windowsVersion":win_cli::current_version(),
         "firstSetup":setup::first_available(),"setupStage":quick::phase(),
         "deployment":if page==NETWORK_PAGE {lan::deployment_note()}else{None},
@@ -374,7 +375,12 @@ pub(super) fn push(h: HWND, force: bool) {
         if !force && b.last == signature {
             return;
         }
-        let epoch = EPOCH.get().wrapping_add(1);
+        let epoch = if force || RENDERED.get() == 0 {
+            EPOCH.get().wrapping_add(1)
+        } else {
+            RENDERED.get()
+        };
+        state["passive"] = json!(!force);
         EPOCH.set(epoch);
         state["epoch"] = json!(epoch);
         if b.view
@@ -409,6 +415,7 @@ fn permitted(page: i32, cmd: i32) -> bool {
                 cmd,
                 SCAN | PC_PROBE
                     | PC_LOGIN
+                    | PC_JOIN
                     | PC_STATUS
                     | PC_SYNC
                     | PC_UPDATE
@@ -648,6 +655,7 @@ fn handle(h: HWND, m: &Value) -> Result<()> {
             IsWindowEnabled(item(
                 h,
                 match cmd {
+                    PC_JOIN => PC_STATUS,
                     QUICK_FIRST => PREP_INSTALL,
                     QUICK_NEW => 212,
                     QUICK_EXISTING => TO_NETWORK,
@@ -897,6 +905,20 @@ mod tests {
         assert!(permitted(NEW_POD, QUICK_NEW) && !permitted(CONNECT, QUICK_NEW));
         assert!(permitted(PODS, QUICK_EXISTING) && !permitted(REMOTE, QUICK_EXISTING));
         assert!(permitted(CLIENTS, PC_LOGIN) && !permitted(PODS, PC_LOGIN));
+        assert!(
+            permitted(CLIENTS, PC_JOIN) && !permitted(PODS, PC_JOIN) && !permitted(DASH, PC_JOIN)
+        );
+        for id in [
+            PC_TARGET,
+            ISSUE_DEVICE,
+            ISSUE_LINK,
+            SSH_CONNECT,
+            PC_VERSION,
+            ISSUE_ADMIN,
+            PASSWORD,
+        ] {
+            assert!(!permitted_input(PC_JOIN, id));
+        }
         assert!(permitted_input(PC_LOGIN, PC_TARGET) && !permitted_input(PC_LOGIN, PC_VERSION));
         for action in [
             QUICK_FIRST,

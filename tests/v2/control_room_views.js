@@ -132,8 +132,14 @@
       click(111);
       assert(flow(111, 17)[572], 'Claude opt-in');
       test('이 PC');
-      click('기기 설정');
+      const chosen = [...main().querySelectorAll('button')].find((x) => x.textContent === '기기 설정');
+      chosen.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      scene(17, { passive: true, windowsSigned: true });
+      assert(chosen.isConnected, 'poll while mouse held must preserve the button');
+      chosen.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+      chosen.click();
       sent(19);
+      scene(17, { passive: true });
       scene(19);
       test('기기 설정');
       assert(!main().innerText.includes('설치할 버전'), 'Windows version optional');
@@ -204,6 +210,38 @@
       click('설치 및 연결…');
       assert(flow(306, 12)[302] === 'user@host', 'SSH PC');
       test('user@host');
+      click('상태 확인');
+      const recovery = {
+        host: 'user@host',
+        account: 'user',
+        device: 'linux-owner',
+        pod: 'workshop',
+        web: true,
+        forward: true,
+      };
+      flow(303, 12, { recovery });
+      test('기존 Linux 기기와 연결');
+      assert(
+        main().innerText.includes('linux-owner') && main().innerText.includes('웹 편집'),
+        'original group and separate permissions',
+      );
+      click('이 PC를 같은 그룹에 추가…');
+      assert(!Object.keys(sent(588)).length, 'no issuer or device supplied by the renderer');
+      scene(12, { recovery });
+      test('기존 Linux 기기와 연결');
+      click(588);
+      const freshGroup = {
+        ...seed.profile,
+        name: 'new-pc',
+        recent: ['user@host'],
+        remote: { 'user@host': { applied: true, verified: true, compression: true, version: '0.177.4' } },
+      };
+      flow(588, 12, { profile: freshGroup });
+      test('user@host');
+      assert(
+        !main().querySelector('[data-action="588"]') && main().innerText.includes('0.177.4'),
+        'show same Linux device on successful switch',
+      );
       click('models');
       flow(568, 571);
       test('모델 및 동기화');

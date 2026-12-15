@@ -11,8 +11,10 @@ RequestExecutionLevel user
     !define OUTFILE "ControlRoom-Setup.exe"
 !endif
 
-!define NAME "Caveman Control Room"
-!define VERSION "2.0.0-alpha.7"
+!define NAME "CaveCodex Hub"
+!define MUI_ICON "..\..\crates\windows\assets\hub.ico"
+!define MUI_UNICON "..\..\crates\windows\assets\hub.ico"
+!define VERSION "2.0.0-alpha.8"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\CavemanControlRoom"
 !define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -41,7 +43,7 @@ VIAddVersionKey "LegalCopyright" "Caveman contributors"
 
 LangString Need64 ${LANG_KOREAN} "64비트 Windows가 필요합니다."
 LangString Need64 ${LANG_ENGLISH} "64-bit Windows is required."
-LangString Busy ${LANG_KOREAN} "작업을 마치고 Caveman 제어창을 닫은 다음 다시 시도하세요."
+LangString Busy ${LANG_KOREAN} "작업을 마치고 CaveCodex Hub를 닫은 다음 다시 시도하세요."
 LangString Busy ${LANG_ENGLISH} "Finish your work and close Control Room before retrying."
 LangString StopError ${LANG_KOREAN} "브리지 정상 종료를 확인하지 못했습니다. 작업을 마친 뒤 다시 시도하세요."
 LangString StopError ${LANG_ENGLISH} "Could not confirm Bridge shutdown. Finish any ongoing requests and retry."

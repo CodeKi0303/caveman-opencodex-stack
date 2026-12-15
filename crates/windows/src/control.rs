@@ -36,6 +36,7 @@ use windows_sys::Win32::{
 };
 use zeroize::Zeroizing;
 
+mod desktop;
 mod lan;
 mod layout;
 mod live;
@@ -222,6 +223,7 @@ const QUICK_EXISTING: i32 = 584;
 const WINDOWS_LOGIN: i32 = 585;
 const PC_LOGIN: i32 = 586;
 const QUICK_FIRST: i32 = 587;
+const PC_JOIN: i32 = 588;
 const LIVE_ACTIVE: i32 = 513;
 const TO_NETWORK: i32 = 472;
 const NET_PATH: i32 = 473;
@@ -296,7 +298,7 @@ enum Next {
     Downloaded(PathBuf),
 }
 type Completion = Result<(String, Next)>;
-static RESULT: Mutex<Option<Completion>> = Mutex::new(None);
+static RESULT: Mutex<Option<(Completion, desktop::View)>> = Mutex::new(None);
 
 fn enable(h: HWND, id: i32, enabled: bool) {
     unsafe {
@@ -401,15 +403,11 @@ fn primary_action(state: Status, applied: bool) -> (i32, &'static str, &'static 
     }
 }
 fn status_line(h: HWND) {
-    let state = status();
-    let applied = client::is_applied().unwrap_or(false);
-    let profile = client::load().ok();
-    let access = profile.as_ref().is_some_and(|p| {
-        p.admin_key.is_some()
-            && p.admin_port
-                .and_then(|port| admin::browser_url(&p.url, port))
-                .is_some()
-    });
+    let view = desktop::current();
+    let state = view.state;
+    let applied = view.applied;
+    let profile = view.account.as_ref();
+    let access = profile.is_some_and(|p| p.web.is_some());
     enable(h, ADMIN_OPEN, access);
     enable(h, ADMIN_COPY, access);
     set(
@@ -536,20 +534,21 @@ fn status_line(h: HWND) {
 
 fn refresh(h: HWND) {
     status_line(h);
-    let active = client::load().ok();
-    let saved = !client::profiles().unwrap_or_default().is_empty();
+    let view = desktop::current();
+    let active = view.account.as_ref();
+    let saved = !view.saved.is_empty();
     for id in [REMOVE, ACTIVATE, PROFILES] {
         enable(h, id, saved);
     }
-    check(h, COMPRESS, active.as_ref().is_some_and(|p| p.compression));
+    check(h, COMPRESS, active.is_some_and(|p| p.compression));
     check(h, STARTUP, starts_on_login());
     unsafe {
         let combo = item(h, PROFILES);
         SendMessageW(combo, CB_RESETCONTENT, 0, 0);
         let mut index = 0;
-        for name in client::profiles().unwrap_or_default() {
-            let position = SendMessageW(combo, CB_ADDSTRING, 0, wide(&name).as_ptr() as isize);
-            if active.as_ref().is_some_and(|p| p.name == name) {
+        for name in &view.saved {
+            let position = SendMessageW(combo, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
+            if active.is_some_and(|p| &p.name == name) {
                 index = position as usize;
             }
         }
@@ -559,7 +558,7 @@ fn refresh(h: HWND) {
 
 fn show_page(h: HWND, requested: i32) {
     let page = match requested {
-        LOCAL if client::load().is_ok() => DASH,
+        LOCAL if desktop::current().account.is_some() => DASH,
         LOCAL => CONNECT,
         other => other,
     };
@@ -595,11 +594,7 @@ fn show_page(h: HWND, requested: i32) {
         pc::populate(h, vec![]);
     }
     if page == APPS && previous != APPS {
-        check(
-            h,
-            INCLUDE_CLAUDE,
-            client::is_applied().unwrap_or(false) && !client::managed_codex_only().unwrap_or(true),
-        );
+        check(h, INCLUDE_CLAUDE, desktop::current().claude);
     }
     if previous != page && (previous == MODEL_EDITOR || page == MODEL_EDITOR) {
         models::render(h, None);
@@ -708,6 +703,7 @@ fn task(h: HWND, heading: &str, work: impl FnOnce() -> Completion + Send + 'stat
     if BUSY.swap(true, Ordering::Relaxed) {
         return;
     }
+    desktop::invalidate();
     feedback(h, heading, false);
     let addr = h as usize;
     unsafe {
@@ -725,7 +721,8 @@ fn task(h: HWND, heading: &str, work: impl FnOnce() -> Completion + Send + 'stat
     }
     std::thread::spawn(move || {
         let result = work();
-        *RESULT.lock().unwrap() = Some(result);
+        let view = desktop::View::read();
+        *RESULT.lock().unwrap() = Some((result, view));
         unsafe {
             PostMessageW(addr as HWND, FINISHED, 0, 0);
         }
@@ -737,9 +734,10 @@ fn job(h: HWND, work: impl FnOnce() -> Result<String> + Send + 'static) {
     });
 }
 fn finished(h: HWND) {
-    let Some(result) = RESULT.lock().unwrap().take() else {
+    let Some((result, view)) = RESULT.lock().unwrap().take() else {
         return;
     };
+    desktop::replace(view);
     BUSY.store(false, Ordering::Relaxed);
     unsafe {
         let mut child = GetWindow(h, GW_CHILD);
@@ -1130,6 +1128,7 @@ fn action(h: HWND, id: i32) -> Result<()> {
         return Ok(());
     }
     match id {
+        PC_JOIN => pc::recovery::begin(h)?,
         QUICK_NEW | QUICK_EXISTING | QUICK_FIRST => quick::begin(h, id)?,
         POD_HUB | SHOW_COMPONENTS | HUB_LOGIN | HUB_MAIN_LOGIN | HUB_DEVICE | HUB_POOL
         | HUB_LOGOUT | HUB_UPDATE | HUB_SHARED | HUB_TEST | HUB_UPGRADE | SHARED_TEST
@@ -1619,10 +1618,8 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             }
         }
         WM_TIMER if w == crate::clipboard::TIMER => crate::clipboard::clear(h),
-        WM_TIMER if !BUSY.load(Ordering::Relaxed) => {
-            status_line(h);
-            surface::push(h, false);
-        }
+        WM_TIMER if w == desktop::TIMER => desktop::schedule(h),
+        desktop::CHANGED => desktop::deliver(h),
         quick::CHANGED => {
             if BUSY.load(Ordering::Relaxed)
                 && oauth::phase() == 0
@@ -1699,7 +1696,7 @@ pub fn run() {
     DPI.store(density, Ordering::Relaxed);
     let h = match window(
         CONTROL,
-        concat!("Caveman Control Room  ·  v", env!("CARGO_PKG_VERSION")),
+        concat!("CaveCodex Hub  ·  v", env!("CARGO_PKG_VERSION")),
         Some(proc),
         Some((scale(layout::WIDTH), scale(layout::HEIGHT))),
     ) {
@@ -1747,7 +1744,7 @@ pub fn run() {
         false
     };
     unsafe {
-        SetTimer(h, 1, 2500, None);
+        SetTimer(h, desktop::TIMER, 2500, None);
         if modern {
             SetTimer(h, SURFACE_WATCH, 15_000, None);
         }
