@@ -156,6 +156,28 @@
       click('models');
       flow(568, 571);
       test('모델 및 동기화');
+      const largeModel = {
+        slug: 'gpt-6.3-astra',
+        context: 872000,
+        effectivePercent: 95,
+        autoCompact: 784800,
+      };
+      const group = {
+        ...seed.group,
+        preference: { ...seed.group.preference, model: largeModel.slug },
+        models: [largeModel],
+      };
+      scene(571, { group });
+      const budget = [...main().querySelectorAll('details')].find((x) =>
+        x.textContent.includes('자동 압축 기준'),
+      );
+      assert(budget, 'context details');
+      budget.open = true;
+      test('모델 및 동기화');
+      for (const value of [872000, 828400, 784800])
+        assert(budget.innerText.includes(value.toLocaleString('en-US')), 'context ' + value);
+      budget.open = false;
+      scene(571);
       click('기본 모델 선택');
       test('내 기본 모델 선택');
       set(561, 2);
@@ -306,7 +328,47 @@
       test('설치할 내용');
       root.querySelector('#f2250').click();
       click(212);
-      assert(flow(212, 29)[225] === 'auto', 'auto port');
+      const blocked = {
+        online: true,
+        canApply: true,
+        state: 'dns',
+        saved: 0,
+        stale: false,
+        domains: 'chatgpt.com, auth.openai.com',
+      };
+      const denied = { outbound: blocked, disabled: [510], failed: true };
+      assert(flow(212, 30, denied)[225] === 'auto', 'auto port');
+      test('Pod 외부 통신');
+      assert(
+        main().innerText.includes('DNS 조회 실패') && main().innerText.includes('Linux UFW'),
+        'diagnosis and persistence',
+      );
+      assert(!main().querySelector('[data-action="510"]'), 'hide revoke when no rules');
+      assert(main().querySelector('.main').dataset.action === '509', 'next step is explicit permission');
+      click('지금은 건너뛰기 · 로컬 모델만 사용');
+      flow(511, 29, denied);
+      test('연결 확인');
+      assert(main().querySelector('.main').dataset.action === '502', 'can resume egress review');
+      click(502);
+      flow(502, 30, denied);
+      click('허용 후 재검사…');
+      assert(
+        !Object.keys(flow(509, 29, { outbound: { ...blocked, state: 'tls', saved: 3, canApply: false } }))
+          .length,
+        'no caller-selected addresses',
+      );
+      test('연결 확인');
+      scene(30, { outbound: { ...blocked, state: 'https', saved: 3, stale: true } });
+      test('Pod 외부 통신');
+      assert(main().innerText.includes('규칙 갱신 후 재검사'), 'stale rule refresh');
+      scene(30, {
+        outbound: { ...blocked, state: 'https', canApply: false },
+        disabled: [509, 510],
+        ko: false,
+      });
+      test('Pod outbound');
+      assert(!main().querySelector('[data-action="509"]'), 'no unavailable write');
+      scene(29);
       test('연결 확인');
       click('이 PC 바로 연결…');
       flow(573, 17);

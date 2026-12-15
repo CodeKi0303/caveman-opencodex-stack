@@ -153,6 +153,8 @@ pub fn model_group(p: &Profile) -> Result<Value> {
         }
         rows.push(
             json!({"slug":m["slug"],"context":m["context_window"].as_u64(),
+            "effectivePercent":m["effective_context_window_percent"].as_u64().filter(|v|(1..=100).contains(v)),
+            "autoCompact":m["auto_compact_token_limit"].as_u64().filter(|v|*v>0),
             "reasoning":m["default_reasoning_level"].as_str().filter(|s|
                 s.len()<=24 && s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'))}),
         );

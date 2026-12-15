@@ -75,18 +75,43 @@ fn policy(report: &Report) -> &'static str {
     }
 }
 
+// Inbound reachability is per device. External reachability belongs to the Pod.
+// Only navigate to review. The write still requires the saved plan, the same
+// Pod and SSH source, a button click and a native confirmation.
+fn review_first(r: &Report) -> bool {
+    r.gateway.online()
+        && r.same_source
+        && r.outbound.can_apply
+        && r.outbound.policy == "ready"
+        && (r.outbound.stale || matches!(r.outbound.state.as_str(), "dns" | "https"))
+        && matches!(
+            r.change,
+            Change::Check | Change::AllowGateway | Change::AllowBoth | Change::AllowAdmin
+        )
+}
+
+pub(super) fn external_status(h: HWND) -> Option<serde_json::Value> {
+    let r = current(h)?;
+    let out = &r.outbound;
+    Some(serde_json::json!({
+      "online":r.gateway.online(),"state":out.state,"policy":out.policy,
+      "stale":out.stale,"saved":out.owned,"canApply":out.can_apply,
+      "domains":out.domains()
+    }))
+}
+
 fn guide(report: &Report) -> &'static str {
     let admin_ok = report.admin.is_none_or(Endpoint::online);
     if report.gateway.online() && report.outbound.stale {
         return t(
-            "Pod 또는 외부 주소가 달라졌습니다. ‘Pod 외부 통신 설정’에서 확인하세요.",
+            "Pod 또는 목적지 주소가 변경됐습니다. 저장된 외부 통신 규칙을 확인하세요.",
             "Pod or destination addresses changed. Review Pod outbound access.",
         );
     }
     if report.gateway.online() && matches!(report.outbound.state.as_str(), "dns" | "https") {
         return t(
-            "이 PC에서 Pod까지 연결됩니다. 외부 모델 요청은 실패할 수 있습니다.\r\n‘Pod 외부 통신 설정’을 확인한 뒤 실제 Codex 요청으로 검증하세요.",
-            "The PC can reach the Pod. Model requests may still fail.\r\nReview Pod outbound access, then run a live Codex test.",
+            "이 PC에서 Pod까지 연결됐습니다. 같은 Pod를 쓰는 모든 기기에서\r\n외부 모델 요청이 실패할 수 있습니다. Pod 외부 통신을 확인하세요.",
+            "This PC can reach the Pod. External models may fail on all its devices.\r\nCheck the Pod's outbound connectivity.",
         );
     }
     if report.gateway.online() && admin_ok {
@@ -411,18 +436,28 @@ pub(super) fn finished_check(h: HWND, result: Result<Report>) {
     match result {
         Ok(r) => {
             let ok = r.gateway.online();
+            let review = review_first(&r);
+            let outbound_failed = ok && matches!(r.outbound.state.as_str(), "dns" | "https");
             let msg = match r.change {
                 Change::AllowOutbound(_) => t(
-                    "Pod의 외부 HTTPS 응답을 확인했습니다. 실제 모델 요청은 아직 보내지 않았습니다.",
-                    "Outbound HTTPS verified. No model request has been sent.",
+                    "이 Pod의 UFW 규칙을 저장하고 HTTPS를 확인했습니다. 실제 모델 요청은 별도입니다.",
+                    "Saved this Pod's UFW rules and verified HTTPS. Test a model separately.",
                 ),
                 Change::RevokeOutbound(_) => t(
                     "이 앱이 추가한 Pod 외부 규칙을 취소했습니다. PC 접속 규칙은 유지됩니다.",
                     "Outbound rules removed. PC access rules were preserved.",
                 ),
-                Change::Check if ok && r.outbound.can_apply => t(
-                    "일반 연결은 정상입니다. Pod의 외부 통신 설정을 확인하세요.",
-                    "Gateway reachable. Check the Pod's outbound access.",
+                _ if review && r.outbound.stale => t(
+                    "기존 규칙과 현재 주소가 다릅니다. 변경 범위를 확인하세요.",
+                    "Addresses changed. Review the saved rules.",
+                ),
+                _ if review => t(
+                    "PC 연결 정상 · 이 Pod의 외부 통신 허용 범위를 확인하세요.",
+                    "PC connected. Review outbound access for this Pod.",
+                ),
+                _ if outbound_failed => t(
+                    "이 PC는 연결됐습니다. Pod에서 OpenAI에 접속하지 못했습니다.",
+                    "PC connected. The Pod could not reach OpenAI.",
                 ),
                 Change::Revoke => t(
                     "허용 규칙을 취소하고 현재 연결 상태를 다시 확인했습니다.",
@@ -458,11 +493,12 @@ pub(super) fn finished_check(h: HWND, result: Result<Report>) {
                 r.change,
                 Change::Revoke | Change::AllowOutbound(_) | Change::RevokeOutbound(_)
             ) && (!ok
-                || (r.change == Change::Check && r.outbound.can_apply)
+                || outbound_failed
+                || review
                 || (matches!(r.change, Change::AllowAdmin | Change::AllowBoth)
                     && !r.admin.is_some_and(Endpoint::online)));
             *REPORT.lock().unwrap() = Some(r);
-            show_page(h, NETWORK_PAGE);
+            show_page(h, if review { OUTBOUND_PAGE } else { NETWORK_PAGE });
             if let Some(note) = deployment_note() {
                 let message = if ok && !error {
                     note
@@ -668,8 +704,8 @@ pub(super) fn render_outbound(h: HWND) -> i32 {
             "The Pod or destination changed. Review and refresh its rules.",
         ),
         "ready" if m.can_apply => t(
-            "이 Pod의 IP와 MAC에만 적용합니다. 주소가 바뀌면 다시 검사하세요.",
-            "Only for this Pod's IP and MAC. Recheck after address changes.",
+            "이 Pod에만 적용하고 UFW에 저장합니다. 기기를 추가할 때마다 다시\r\n허용할 필요가 없습니다. 주소가 바뀌면 재검사하세요.",
+            "Saved to UFW for this Pod. No repeat approval for new devices.\r\nRecheck if addresses change.",
         ),
         "ready" if m.reachable() => t(
             "외부 HTTPS까지 연결됩니다. 연결 검사에서 실제 Codex 요청도 보낼 수 있습니다.",

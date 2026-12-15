@@ -354,6 +354,7 @@ fn snapshot(h: HWND) -> Value {
         "page":page,"ko":t("ko","en")=="ko","version":env!("CARGO_PKG_VERSION"),"busy":BUSY.load(Ordering::Relaxed),
         "bundle":crate::image::TAG,"oauth":oauth::phase(),
         "deployment":if page==NETWORK_PAGE {lan::deployment_note()}else{None},
+        "outbound":if matches!(page,NETWORK_PAGE|OUTBOUND_PAGE){lan::external_status(h)}else{None},
         "failed":FAILED.load(Ordering::Relaxed),"fields":props,"disabled":disabled,"checked":flags,"profile":profile,
         "profiles":combo(h,PROFILES),"aliases":combo(h,DEST),"targets":combo(h,PC_TARGET),
         "selected":selected,"pods":pods,"ssh":ssh,"group":group,"components":pod::components(),
@@ -808,6 +809,31 @@ pub(super) fn integration(h: HWND) -> Result<()> {
     assert_eq!(
         js("document.querySelector('main').innerText.includes('로그인 취소')")?,
         false
+    );
+    demo["busy"] = json!(false);
+    demo["oauth"] = json!(0);
+    demo["page"] = json!(OUTBOUND_PAGE);
+    demo["disabled"] = json!([OUT_REVOKE]);
+    demo["outbound"] =
+        json!({"state":"dns","online":true,"canApply":true,"stale":false,"domains":"chatgpt.com"});
+    assert_eq!(
+        js(&format!(
+            "window.caveman({demo});document.querySelector('main .main').dataset.action"
+        ))?,
+        "509"
+    );
+    assert_eq!(
+        js("document.querySelector('main').innerText.includes('DNS 조회 실패')")?,
+        true
+    );
+    demo["page"] = json!(MODEL_EDITOR);
+    demo["group"] = json!({"preference":{"model":"gpt-6.3-astra","revision":1,"automatic":true},
+        "devices":[],"models":[{"slug":"gpt-6.3-astra","context":872000,"effectivePercent":95,"autoCompact":784800}]});
+    assert_eq!(
+        js(&format!(
+            "window.caveman({demo}); ['828,400','784,800'].every(n=>document.querySelector('main').textContent.includes(n))"
+        ))?,
+        true
     );
     Ok(())
 }

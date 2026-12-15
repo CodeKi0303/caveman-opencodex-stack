@@ -843,6 +843,9 @@
             modelLabel(chosen || s.profile?.model, selected),
             btn(t('기본 모델 선택', 'Choose model'), () => show('choice'), 'link'),
           ),
+          selected?.context && selected?.effectivePercent && selected?.autoCompact
+            ? contextDetails(selected)
+            : null,
           row(
             t('자동 동기화', 'Automatic sync'),
             t('원본 웹의 변경 사항을 내 기기에 반영', 'Apply changes to my devices'),
@@ -919,6 +922,29 @@
       ),
     );
   }
+  function contextDetails(m) {
+    const used = Math.floor((m.context * m.effectivePercent) / 100);
+    const auto = Math.min(m.autoCompact, Math.floor((m.context * 9) / 10));
+    return section(
+      t('Codex 컨텍스트와 자동 압축 기준', 'Codex context and auto-compaction'),
+      div(
+        'compact',
+        row(t('카탈로그 컨텍스트', 'Catalog context'), m.slug, count(m.context)),
+        row(t('유효 컨텍스트', 'Usable context'), m.effectivePercent + '%', count(used)),
+        row(
+          t('자동 압축 기준', 'Auto-compaction threshold'),
+          t('CLI가 이전 대화 요약을 요청하는 기준', 'When Codex requests a history summary'),
+          count(auto),
+        ),
+        hint(
+          t(
+            'Codex CLI 0.177.4의 카탈로그 기준입니다. 기기별 설정과 실행 중인 세션은 다를 수 있습니다. Pod의 Caveman 요청 압축은 별개입니다.',
+            'Catalog defaults for Codex CLI 0.177.4. Local overrides and running sessions can differ. Caveman request compression is separate.',
+          ),
+        ),
+      ),
+    );
+  }
   function syncState(key) {
     return (
       {
@@ -966,10 +992,15 @@
               '기기에서 직접 바꾼 값은 유지합니다. 해당 기기에서 충돌을 해결한 뒤 다시 확인하세요.',
               'Resolve the local settings conflict on the device first.',
             )
-          : t(
-              '실행 중인 Codex 세션을 강제로 재시작하지 않습니다.',
-              'Open Codex sessions are not restarted automatically.',
-            ),
+          : d.state === 'unverified'
+            ? t(
+                '이 기기가 설정 번호는 보냈지만 모델 목록의 일치 여부는 확인되지 않았습니다. 이전 브리지에서는 실제로 반영되어도 이 상태가 표시될 수 있습니다.',
+                'The device reported a revision without a verifiable catalog. Older bridges may show this even after applying the change.',
+              )
+            : t(
+                '실행 중인 Codex 세션을 강제로 재시작하지 않습니다.',
+                'Open Codex sessions are not restarted automatically.',
+              ),
       ),
       buttons(
         act(t('다시 확인', 'Reload'), 560),
@@ -1205,6 +1236,13 @@
         'OpenAI · openai',
       ),
       row(
+        t('설치 후 연결 검사', 'After installation'),
+        t(
+          'PC에서 Pod까지, Pod에서 OpenAI까지 차례로 확인합니다. 방화벽 변경은 검토 후 승인하세요.',
+          'Check PC to Pod, then Pod to OpenAI. Review any firewall change before approving.',
+        ),
+      ),
+      row(
         t('일반 포트', 'Gateway port'),
         t('사용 중인 번호는 건너뜁니다.', 'Skip busy ports.'),
         field(514) || t('자동 선택', 'Automatic'),
@@ -1246,6 +1284,8 @@
   function network(m) {
     const d = pod(),
       active = !disabled(573);
+    const out = s.outbound;
+    const obstructed = out?.online && (out.stale || ['dns', 'https'].includes(out.state));
     append(
       m,
       s.deployment
@@ -1267,9 +1307,25 @@
       row(
         t('서버에서 외부로', 'Pod to Internet'),
         field(501),
-        act(t('외부 통신 확인', 'Review egress'), 502, 'link'),
+        act(
+          obstructed && out.canApply
+            ? t('허용 범위 검토', 'Review access')
+            : t('외부 통신 확인', 'Review egress'),
+          502,
+          obstructed ? 'main' : 'link',
+        ),
       ),
-      box(t('연결 상태', 'Connection status'), field(476), active ? '' : 'attention'),
+      box(
+        obstructed
+          ? out.stale
+            ? t('기존 규칙 갱신 필요', 'Refresh saved rules')
+            : out.state === 'dns'
+              ? t('Pod의 DNS 조회 실패', 'Pod DNS lookup failed')
+              : t('Pod의 HTTPS 연결 실패', 'Pod HTTPS failed')
+          : t('연결 상태', 'Connection status'),
+        field(476),
+        active && !obstructed ? '' : 'attention',
+      ),
     );
     if (!disabled(477) || !disabled(478) || !disabled(480)) {
       const options = div(
@@ -1307,7 +1363,7 @@
           act(t('Pod 목록', 'My Pods'), 481, 'flat'),
           inline(
             act(t('다시 검사', 'Check again'), 482),
-            act(t('실제 Codex 요청…', 'Test Codex…'), 503, 'main'),
+            act(t('실제 Codex 요청…', 'Test Codex…'), 503, obstructed ? '' : 'main'),
           ),
         ),
       );
@@ -1320,7 +1376,7 @@
         act(t('Pod 목록', 'My Pods'), 481, 'flat'),
         inline(
           act(t('다시 검사', 'Check again'), 482),
-          act(t('이 PC 바로 연결…', 'Connect this PC…'), 573, 'main'),
+          act(t('이 PC 바로 연결…', 'Connect this PC…'), 573, obstructed ? '' : 'main'),
         ),
       ),
       div(
@@ -1334,18 +1390,68 @@
     );
   }
   function outbound(m) {
+    const out = s.outbound;
+    const pending = out?.canApply && !disabled(509);
+    const state = out?.stale
+      ? t('주소 변경 · 규칙 갱신 필요', 'Addresses changed · review access')
+      : out?.state === 'dns'
+        ? t('DNS 조회 실패', 'DNS lookup failed')
+        : out?.state === 'https'
+          ? t('HTTPS 연결 실패', 'HTTPS failed')
+          : out?.state === 'tls'
+            ? t('HTTPS 연결 확인', 'HTTPS verified')
+            : t('검사 필요', 'Check required');
     append(
       m,
-      head(username(), t('외부 통신 허용 범위', 'Outbound access'), act(t('돌아가기', 'Back'), 511)),
+      head(
+        username(),
+        t('Pod 외부 통신', 'Pod outbound access'),
+        act(t('연결 확인으로', 'Back to checks'), 511),
+      ),
+      out?.online
+        ? row(t('이 PC → Pod', 'This PC → Pod'), pod()?.name || '', status(t('정상', 'Connected')))
+        : null,
+      out
+        ? row(
+            t('Pod → OpenAI', 'Pod → OpenAI'),
+            out.domains,
+            status(state, out.state === 'tls' && !out.stale),
+          )
+        : null,
+      pending
+        ? box(
+            t('이 Pod를 쓰는 모든 기기에 적용됩니다', 'Applies to every device on this Pod'),
+            t(
+              '승인한 규칙은 Linux UFW에 저장합니다. PC를 바꿔도 유지됩니다. Pod나 목적지 주소가 달라지면 다시 확인하세요.',
+              'Approved rules are stored in Linux UFW for this Pod. Recheck if Pod or destination addresses change.',
+            ),
+            'attention',
+          )
+        : box(field(505), field(508), out?.state === 'tls' ? '' : 'attention'),
       hint(field(504)),
-      box(field(505), field(508)),
       row('DNS', field(506)),
       row('HTTPS', field(507)),
       buttons(
         act(t('다시 검사', 'Recheck'), 512),
-        act(t('허용 취소…', 'Revoke…'), 510, 'danger'),
-        act(t('허용 후 재검사…', 'Allow and recheck…'), 509, 'main'),
+        pending
+          ? act(
+              out.stale
+                ? t('규칙 갱신 후 재검사…', 'Refresh and recheck…')
+                : t('허용 후 재검사…', 'Allow and recheck…'),
+              509,
+              'main',
+            )
+          : null,
       ),
+      pending
+        ? act(t('지금은 건너뛰기 · 로컬 모델만 사용', 'Skip for now · local models only'), 511, 'link')
+        : null,
+      disabled(510)
+        ? null
+        : section(
+            t('저장한 외부 규칙 관리', 'Manage saved outbound rules'),
+            buttons(act(t('허용 취소…', 'Revoke…'), 510, 'danger')),
+          ),
     );
   }
   function bundle(c = { opencodex: '2.100.22', caveman: '5.1.0', codex: '0.177.3' }) {
