@@ -81,9 +81,14 @@ fn policy(report: &Report) -> &'static str {
 fn review_first(r: &Report) -> bool {
     r.gateway.online()
         && r.same_source
-        && r.outbound.can_apply
+        && !matches!(r.outbound.auto.as_str(), "conflict" | "on")
+        && (r.outbound.can_apply
+            || r.outbound.can_enable_auto()
+                && matches!(r.outbound.auto.as_str(), "review" | "paused"))
         && r.outbound.policy == "ready"
-        && (r.outbound.stale || matches!(r.outbound.state.as_str(), "dns" | "https"))
+        && (r.outbound.stale
+            || matches!(r.outbound.state.as_str(), "dns" | "https")
+            || matches!(r.outbound.auto.as_str(), "review" | "paused"))
         && matches!(
             r.change,
             Change::Check | Change::AllowGateway | Change::AllowBoth | Change::AllowAdmin
@@ -96,12 +101,30 @@ pub(super) fn external_status(h: HWND) -> Option<serde_json::Value> {
     Some(serde_json::json!({
       "online":r.gateway.online(),"state":out.state,"policy":out.policy,
       "stale":out.stale,"saved":out.owned,"canApply":out.can_apply,
+      "auto":out.auto,"canEnableAuto":out.can_enable_auto(),"canDisableAuto":out.can_disable_auto(),
       "domains":out.domains()
     }))
 }
 
 fn guide(report: &Report) -> &'static str {
     let admin_ok = report.admin.is_none_or(Endpoint::online);
+    if report.gateway.online() && report.outbound.auto == "on" && report.outbound.stale {
+        return t(
+            "기존 승인 범위에서 Linux가 자동 갱신을 시도합니다.\r\n다음 검사 후에도 실패하면 외부 통신 상태를 확인하세요.",
+            "Linux will refresh the approved rules.\r\nIf the next check fails, review Pod outbound access.",
+        );
+    }
+    if report.gateway.online()
+        && matches!(
+            report.outbound.auto.as_str(),
+            "paused" | "conflict" | "review"
+        )
+    {
+        return t(
+            "자동 갱신 상태를 확인하세요. 저장된 허용 범위가 바뀌었다면\r\nPod 외부 통신에서 다시 검토하세요.",
+            "Review automatic refresh for this Pod.\r\nChanges outside the approved scope require a new review.",
+        );
+    }
     if report.gateway.online() && report.outbound.stale {
         return t(
             "Pod 또는 목적지 주소가 변경됐습니다. 저장된 외부 통신 규칙을 확인하세요.",
@@ -294,7 +317,11 @@ fn confirmation(r: &Report, change: Change) -> String {
     let name = &r.pod.name;
     let addr = r.pod.ip;
     let client = r.source;
-    if let Change::AllowOutbound(_) | Change::RevokeOutbound(_) = change {
+    if let Change::AllowOutbound(_)
+    | Change::RevokeOutbound(_)
+    | Change::EnableOutboundAuto(_)
+    | Change::DisableOutboundAuto(_) = change
+    {
         return outbound_question(r, change);
     }
     if change == Change::Revoke {
@@ -341,10 +368,19 @@ fn execute(h: HWND, change: Change, installed: bool) -> Result<()> {
                 && match change {
                     Change::AllowOutbound(key) =>
                         page == OUTBOUND_PAGE
-                            && report.outbound.can_apply
+                            && report.outbound.can_allow_fixed()
+                            && report.outbound.review == key,
+                    Change::EnableOutboundAuto(key) =>
+                        page == OUTBOUND_PAGE
+                            && report.outbound.can_enable_auto()
+                            && report.outbound.review == key,
+                    Change::DisableOutboundAuto(key) =>
+                        page == OUTBOUND_PAGE
+                            && report.outbound.can_disable_auto()
                             && report.outbound.review == key,
                     Change::RevokeOutbound(key) =>
                         page == OUTBOUND_PAGE
+                            && report.outbound.auto != "conflict"
                             && report.outbound.owned > 0
                             && report.outbound.review == key,
                     Change::Revoke => page == NETWORK_PAGE && report.can_revoke,
@@ -366,6 +402,7 @@ fn execute(h: HWND, change: Change, installed: bool) -> Result<()> {
         }
         Some(report.source)
     };
+    let upgrade = matches!(change, Change::EnableOutboundAuto(_)) && setup::legacy_control();
     clear();
     show_page(h, NETWORK_PAGE);
     set(
@@ -393,6 +430,14 @@ fn execute(h: HWND, change: Change, installed: bool) -> Result<()> {
             "승인한 목적지에만 규칙을 적용한 뒤 Pod 안에서 확인합니다.",
             "Applying the reviewed destinations and verifying from the Pod.",
         ),
+        Change::EnableOutboundAuto(_) => t(
+            "승인 범위를 확인하고 Linux에서 자동 갱신을 설정합니다.",
+            "Verifying scope and enabling automatic refresh on Linux.",
+        ),
+        Change::DisableOutboundAuto(_) => t(
+            "현재 허용 규칙을 유지하며 자동 갱신을 끕니다.",
+            "Stopping automatic refresh and keeping current access.",
+        ),
         Change::RevokeOutbound(_) => t(
             "이 Pod의 외부 통신 규칙만 취소하고 있습니다.",
             "Removing only this Pod's outbound rules.",
@@ -403,6 +448,10 @@ fn execute(h: HWND, change: Change, installed: bool) -> Result<()> {
         ),
     };
     task(h, note, move || {
+        if upgrade {
+            crate::bootstrap::update_controller(&target.host, &target.owner)?;
+            setup::control_updated();
+        }
         Ok((
             String::new(),
             Next::Network(network::run(
@@ -439,6 +488,18 @@ pub(super) fn finished_check(h: HWND, result: Result<Report>) {
             let review = review_first(&r);
             let outbound_failed = ok && matches!(r.outbound.state.as_str(), "dns" | "https");
             let msg = match r.change {
+                Change::EnableOutboundAuto(_) if r.outbound.auto == "on" => t(
+                    "이 Pod의 자동 갱신을 켰습니다. 창을 닫아도 Linux에서 5분마다 확인합니다.",
+                    "Auto-refresh is on. Linux checks every five minutes even with Control Room closed.",
+                ),
+                Change::EnableOutboundAuto(_) => t(
+                    "자동 갱신을 확인하지 못했습니다. 다시 검사하세요.",
+                    "Auto-refresh not confirmed. Check again.",
+                ),
+                Change::DisableOutboundAuto(_) => t(
+                    "자동 갱신을 껐습니다. 현재 외부 통신 허용은 유지했습니다.",
+                    "Auto-refresh is off. The current rules remain.",
+                ),
                 Change::AllowOutbound(_) => t(
                     "이 Pod의 UFW 규칙을 저장하고 HTTPS를 확인했습니다. 실제 모델 요청은 별도입니다.",
                     "Saved this Pod's UFW rules and verified HTTPS. Test a model separately.",
@@ -446,6 +507,14 @@ pub(super) fn finished_check(h: HWND, result: Result<Report>) {
                 Change::RevokeOutbound(_) => t(
                     "이 앱이 추가한 Pod 외부 규칙을 취소했습니다. PC 접속 규칙은 유지됩니다.",
                     "Outbound rules removed. PC access rules were preserved.",
+                ),
+                _ if ok && r.outbound.auto == "on" && r.outbound.stale => t(
+                    "주소 변경 감지 · Linux 자동 갱신 대기 중입니다. 다시 승인할 필요가 없습니다.",
+                    "Address change detected. Linux will refresh the approved scope automatically.",
+                ),
+                _ if r.outbound.auto == "conflict" => t(
+                    "등록 정보가 변경되어 자동 갱신을 보류합니다. 서버 설정을 확인하세요.",
+                    "Refresh registration changed. Check the server settings.",
                 ),
                 _ if review && r.outbound.stale => t(
                     "기존 규칙과 현재 주소가 다릅니다. 변경 범위를 확인하세요.",
@@ -489,14 +558,20 @@ pub(super) fn finished_check(h: HWND, result: Result<Report>) {
                     "Rules saved. Some endpoints are still unavailable. Check the results above.",
                 ),
             };
-            let error = !matches!(
-                r.change,
-                Change::Revoke | Change::AllowOutbound(_) | Change::RevokeOutbound(_)
-            ) && (!ok
-                || outbound_failed
-                || review
-                || (matches!(r.change, Change::AllowAdmin | Change::AllowBoth)
-                    && !r.admin.is_some_and(Endpoint::online)));
+            let error = matches!(r.change, Change::EnableOutboundAuto(_))
+                && r.outbound.auto != "on"
+                || r.outbound.auto == "conflict"
+                || !matches!(
+                    r.change,
+                    Change::Revoke
+                        | Change::AllowOutbound(_)
+                        | Change::RevokeOutbound(_)
+                        | Change::DisableOutboundAuto(_)
+                ) && (!ok
+                    || outbound_failed
+                    || review
+                    || (matches!(r.change, Change::AllowAdmin | Change::AllowBoth)
+                        && !r.admin.is_some_and(Endpoint::online)));
             *REPORT.lock().unwrap() = Some(r);
             show_page(h, if review { OUTBOUND_PAGE } else { NETWORK_PAGE });
             if let Some(note) = deployment_note() {
@@ -524,15 +599,16 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
         match id {
             OUT_BACK => show_page(h, NETWORK_PAGE),
             OUT_RETRY => check_now(h, false)?,
-            OUT_ALLOW | OUT_REVOKE => {
+            OUT_ALLOW | OUT_REVOKE | OUT_AUTO | OUT_AUTO_STOP => {
                 let report = current(h).context(t("다시 검사하세요.", "Check again."))?;
                 let key = report.outbound.review;
                 execute(
                     h,
-                    if id == OUT_ALLOW {
-                        Change::AllowOutbound(key)
-                    } else {
-                        Change::RevokeOutbound(key)
+                    match id {
+                        OUT_ALLOW => Change::AllowOutbound(key),
+                        OUT_AUTO => Change::EnableOutboundAuto(key),
+                        OUT_AUTO_STOP => Change::DisableOutboundAuto(key),
+                        _ => Change::RevokeOutbound(key),
                     },
                     false,
                 )?;
@@ -634,9 +710,13 @@ fn addresses(values: &[std::net::Ipv4Addr]) -> String {
 fn outbound_question(r: &Report, action: Change) -> String {
     let m = &r.outbound;
     let name = &r.pod.name;
+    if matches!(action, Change::DisableOutboundAuto(_)) {
+        return t(&format!("‘{name}’의 자동 갱신을 끌까요?\n\n현재 UFW 허용 규칙은 유지합니다. 이후 주소가 바뀌면 앱에서 직접 갱신해야 합니다."),
+        &format!("Stop automatic refresh for {name}?\n\nKeep the current UFW rules. Future address changes will require a manual refresh.")).to_owned();
+    }
     if matches!(action, Change::RevokeOutbound(_)) {
-        return t(&format!("‘{name}’의 외부 통신 허용 규칙 {}개를 취소할까요?\n\n이 Pod를 사용하는 모든 PC에서 외부 모델 요청이 실패할 수 있습니다. PC 접속 규칙은 유지합니다.",m.owned),
-            &format!("Remove {} outbound rules for {name}?\n\nAll PCs using this Pod may lose model access. Incoming access is preserved.",m.owned)).to_owned();
+        return t(&format!("‘{name}’의 외부 통신 허용 규칙 {}개를 취소할까요?\n\n자동 갱신도 함께 제거됩니다. 이 Pod를 사용하는 모든 PC에서 외부 모델 요청이 실패할 수 있습니다. PC 접속 규칙은 유지합니다.",m.owned),
+            &format!("Remove {} outbound rules for {name}?\n\nStops automatic refresh too. All PCs using this Pod may lose model access. Incoming access is preserved.",m.owned)).to_owned();
     }
     let source = m.ip.map(|ip| ip.to_string()).unwrap_or_default();
     let dns = if m.dns.is_empty() {
@@ -646,6 +726,18 @@ fn outbound_question(r: &Report, action: Change) -> String {
     };
     let dst = addresses(&m.https);
     let domains = m.domains();
+    if matches!(action, Change::EnableOutboundAuto(_)) {
+        let upgrade = if setup::legacy_control() {
+            t(
+                "\n설치 기록 확인 후 이 계정의 cavectl도 갱신합니다.",
+                "\nThe managed cavectl will also be updated after checking its receipt.",
+            )
+        } else {
+            ""
+        };
+        return t(&format!("‘{name}’에 외부 통신을 허용하고 자동 갱신을 켤까요?\n\nPod    {source}  (IP 및 MAC 한정)\nDNS    UDP/TCP 53    {dns}\n{domains}    TCP 443    {dst}\n\nLinux에 이 Pod 전용 systemd 타이머를 등록합니다. 시작 시와 5분마다 확인해 Pod IP·MAC과 위 도메인의 공인 IPv4 변경을 UFW에 반영합니다. 같은 IP의 다른 서비스도 연결될 수 있습니다. 새 DNS 서버와 PC 접속은 자동 허용하지 않습니다.{upgrade}"),
+          &format!("Allow and automatically refresh outbound access for {name}?\n\nPod    {source}  (IP and MAC)\nDNS    UDP/TCP 53    {dns}\n{domains}    TCP 443    {dst}\n\nInstall a per-Pod systemd timer on Linux. At startup and every five minutes update UFW for this Pod's IP/MAC and the public IPv4 addresses of the listed hosts. Other services at those IPs may be reachable. New resolvers and inbound clients are not authorized.{upgrade}")).to_owned();
+    }
     let replace = if m.stale {
         t(
             "이 앱이 이전에 등록한 외부 규칙을 교체합니다.\n",
@@ -663,6 +755,8 @@ pub(super) fn render_outbound(h: HWND) -> i32 {
         set(h, id, "")
     }
     enable(h, OUT_ALLOW, false);
+    enable(h, OUT_AUTO, false);
+    enable(h, OUT_AUTO_STOP, false);
     enable(h, OUT_REVOKE, false);
     let Some(r) = current(h) else {
         return OUT_RETRY;
@@ -681,7 +775,18 @@ pub(super) fn render_outbound(h: HWND) -> i32 {
             m.owned
         ),
     );
-    set(h, OUT_STATE, &external_label(&r));
+    let automation = match m.auto.as_str() {
+        "on" => t("자동 갱신 켜짐", "Auto-refresh on"),
+        "review" => t("승인 범위 확인 필요", "Review approval"),
+        "paused" => t("자동 갱신 중단됨", "Timer inactive"),
+        "conflict" => t("타이머 설정 확인 필요", "Timer conflict"),
+        _ => t("자동 갱신 꺼짐", "Auto-refresh off"),
+    };
+    set(
+        h,
+        OUT_STATE,
+        &format!("{}  ·  {automation}", external_label(&r)),
+    );
     let dns = if m.dns.is_empty() {
         t("추가 허용 없음", "No rule requested").to_owned()
     } else {
@@ -747,10 +852,27 @@ pub(super) fn render_outbound(h: HWND) -> i32 {
         if m.stale {
             t("규칙 갱신…", "Refresh rules…")
         } else {
-            t("외부 통신 허용…", "Allow outbound access…")
+            t("현재 주소만 허용…", "Fixed rules…")
         },
     );
-    enable(h, OUT_ALLOW, m.can_apply);
-    enable(h, OUT_REVOKE, m.owned > 0);
-    if m.can_apply { OUT_ALLOW } else { OUT_BACK }
+    set(
+        h,
+        OUT_AUTO,
+        if m.can_apply {
+            t("허용 및 자동 갱신…", "Allow and refresh…")
+        } else {
+            t("자동 갱신 켜기…", "Enable auto-refresh…")
+        },
+    );
+    enable(h, OUT_AUTO, m.can_enable_auto());
+    enable(h, OUT_AUTO_STOP, m.can_disable_auto());
+    enable(h, OUT_ALLOW, m.can_allow_fixed());
+    enable(h, OUT_REVOKE, m.owned > 0 && m.auto != "conflict");
+    if m.can_enable_auto() {
+        OUT_AUTO
+    } else if m.can_allow_fixed() {
+        OUT_ALLOW
+    } else {
+        OUT_BACK
+    }
 }

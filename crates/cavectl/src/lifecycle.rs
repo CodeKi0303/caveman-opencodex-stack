@@ -612,6 +612,7 @@ fn update(
         }
         drop(marker);
         ready(paths, current).context("recovery failed the final availability check")?;
+        network::after_start(paths, current);
         fs::remove_dir_all(keep)?;
         return Err(cause.context("deployment failed, previous instance restored"));
     }
@@ -621,6 +622,7 @@ fn update(
     fs::rename(keep, &snapshot)?;
     drop(marker);
     ready(paths, &next)?;
+    network::after_start(paths, &next);
     for obsolete in saved.iter().rev().skip(1) {
         fs::remove_dir_all(obsolete)?;
     }
@@ -739,6 +741,16 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
     paths.check_owner()?;
     let _lock = if readonly || plan {
         None
+    } else if matches!(cli.action, Action::RefreshOutbound { .. }) {
+        ensure!(paths.system, "network permission denied");
+        // Never queue a root timer behind a user operation. The next run retries.
+        private(&paths.instances, true)?;
+        let lock = fs::File::open(&paths.instances)?;
+        match lock.try_lock() {
+            Ok(()) => Some(lock),
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
     } else if matches!(&cli.action, Action::Install(_)) {
         Some(paths.install_lock()?)
     } else {
@@ -766,6 +778,13 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
         }
         Action::Status { name } => report(&paths, &paths.read(&name)?, json),
         Action::Network(request) => network::run(&paths, request, json),
+        Action::RefreshOutbound { name, fingerprint } => {
+            let changed = network::refresh_outbound(&paths, &name, &fingerprint)?;
+            if json {
+                println!("{}", json!({"changed":changed}));
+            }
+            Ok(())
+        }
         Action::PodTools {
             name,
             task,
@@ -846,6 +865,7 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
                 }
                 system("start", name)?;
                 ready(&paths, &i)?;
+                network::after_start(&paths, &i);
             }
             report(&paths, &i, json)
         }

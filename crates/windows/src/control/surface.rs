@@ -457,7 +457,10 @@ fn permitted(page: i32, cmd: i32) -> bool {
                     | NET_EGRESS
                     | QUICK_CONNECT
             ),
-            OUTBOUND_PAGE => matches!(cmd, OUT_BACK | OUT_RETRY | OUT_ALLOW | OUT_REVOKE),
+            OUTBOUND_PAGE => matches!(
+                cmd,
+                OUT_BACK | OUT_RETRY | OUT_ALLOW | OUT_REVOKE | OUT_AUTO | OUT_AUTO_STOP
+            ),
             ISSUE_PAGE => matches!(cmd, ISSUE | UPDATE_ISSUER | BACK_ISSUE),
             TRANSFER => matches!(cmd, DOWNLOAD | ISSUE_MORE),
             ACCESS => matches!(cmd, 220..=223 | BACK_ACCESS),
@@ -826,6 +829,21 @@ pub(super) fn integration(h: HWND) -> Result<()> {
         js("document.querySelector('main').innerText.includes('DNS 조회 실패')")?,
         true
     );
+    demo["outbound"]["canEnableAuto"] = json!(true);
+    demo["outbound"]["auto"] = json!("off");
+    assert_eq!(
+        js(&format!(
+            "window.caveman({demo});document.querySelector('main .main').dataset.action"
+        ))?,
+        "581"
+    );
+    demo["outbound"] = json!({"state":"tls","online":true,"auto":"on","canDisableAuto":true,"canApply":false,"stale":false,"domains":"chatgpt.com"});
+    assert_eq!(
+        js(&format!(
+            "window.caveman({demo});!!document.querySelector('button[data-action=\"582\"]')&&!document.querySelector('button[data-action=\"581\"]')"
+        ))?,
+        true
+    );
     demo["page"] = json!(MODEL_EDITOR);
     demo["group"] = json!({"preference":{"model":"gpt-6.3-astra","revision":1,"automatic":true},
         "devices":[],"models":[{"slug":"gpt-6.3-astra","context":872000,"effectivePercent":95,"autoCompact":784800}]});
@@ -853,6 +871,12 @@ mod tests {
             assert!(!source_is_local(origin))
         }
         assert!(!permitted(CONNECT, DELETE_CONFIRM));
+        for action in [OUT_AUTO, OUT_AUTO_STOP] {
+            assert!(!permitted(CONNECT, action));
+            assert!(!permitted(NETWORK_PAGE, action));
+            assert!(permitted(OUTBOUND_PAGE, action));
+            assert!(!permitted_input(action, BIND));
+        }
         assert!(permitted(MAINTENANCE, RESTORE_SNAPSHOT));
         assert!(!permitted(POD_HUB, RESTORE_SNAPSHOT));
         assert!(!permitted_input(RESTORE_SNAPSHOT, IMAGE));

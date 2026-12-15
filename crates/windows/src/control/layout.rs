@@ -888,24 +888,38 @@ impl Form {
             OUT_ALLOW,
             LEFT,
             382,
-            320,
-            t("외부 통신 허용…", "Allow outbound access…"),
+            190,
+            t("현재 주소만 허용…", "Fixed rules…"),
+        );
+        self.button(
+            OUT_AUTO,
+            434,
+            382,
+            232,
+            t("허용 및 자동 갱신…", "Allow and refresh…"),
         );
         self.button(
             OUT_REVOKE,
-            564,
+            678,
             382,
-            316,
-            t("외부 허용 취소…", "Remove outbound rules…"),
+            202,
+            t("외부 허용 취소…", "Revoke access…"),
         );
         self.button(
             OUT_BACK,
             LEFT,
             443,
-            320,
+            244,
             t("연결 검사로 돌아가기", "Back to connection check"),
         );
-        self.button(OUT_RETRY, 564, 443, 316, t("다시 검사", "Check again"));
+        self.button(OUT_RETRY, 488, 443, 152, t("다시 검사", "Check again"));
+        self.button(
+            OUT_AUTO_STOP,
+            652,
+            443,
+            228,
+            t("자동 갱신 끄기…", "Stop auto-refresh…"),
+        );
 
         self.page = DELETE_PAGE;
         self.body(DELETE_DETAILS, 135, "");

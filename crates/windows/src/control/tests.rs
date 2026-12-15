@@ -254,6 +254,7 @@ fn exercise_network(h: HWND, row: &crate::ssh::Pod) -> Result<()> {
     check_bounds(h, NETWORK_PAGE);
     result.outbound = crate::network::Outbound {
         oauth: true,
+        auto: "off".into(),
         state: "dns".into(),
         policy: "ready".into(),
         can_apply: true,
@@ -268,6 +269,7 @@ fn exercise_network(h: HWND, row: &crate::ssh::Pod) -> Result<()> {
     assert!(FAILED.load(Ordering::Relaxed));
     check_bounds(h, OUTBOUND_PAGE);
     assert!(enabled(OUT_ALLOW) && !enabled(OUT_REVOKE));
+    assert!(enabled(OUT_AUTO) && !enabled(OUT_AUTO_STOP));
     assert!(text(h, OUT_DNS).contains("192.168.1.1"));
     assert!(text(h, OUT_HTTPS).contains("chatgpt.com") && text(h, OUT_HTTPS).contains("1.1.1.1"));
     assert!(text(h, OUT_HTTPS).contains("auth.openai.com"));
@@ -290,19 +292,24 @@ fn exercise_network(h: HWND, row: &crate::ssh::Pod) -> Result<()> {
     result.outbound.status = Some(200);
     result.outbound.can_apply = false;
     result.outbound.owned = 3;
+    result.outbound.auto = "on".into();
     lan::finished_check(h, Ok(result.clone()));
     assert!(visible(h, NET_EGRESS) && !FAILED.load(Ordering::Relaxed));
     result.change = Change::Check;
     result.outbound.can_apply = true;
     result.outbound.stale = true;
     lan::finished_check(h, Ok(result.clone()));
-    assert!(visible(h, OUT_ALLOW) && enabled(OUT_ALLOW));
+    assert!(visible(h, NET_EGRESS) && !visible(h, OUT_AUTO));
+    action(h, NET_EGRESS)?;
+    assert!(visible(h, OUT_AUTO) && enabled(OUT_AUTO) && !enabled(OUT_ALLOW));
+    assert!(enabled(OUT_AUTO_STOP));
     action(h, OUT_BACK)?;
     result.outbound.can_apply = false;
     result.outbound.stale = false;
     lan::finished_check(h, Ok(result.clone()));
     action(h, NET_EGRESS)?;
     assert!(!enabled(OUT_ALLOW) && enabled(OUT_REVOKE));
+    assert!(!enabled(OUT_AUTO) && enabled(OUT_AUTO_STOP));
     action(h, OUT_BACK)?;
     assert!(text(h, NET_EXTERNAL).contains("200"));
     result.admin = Some(up);

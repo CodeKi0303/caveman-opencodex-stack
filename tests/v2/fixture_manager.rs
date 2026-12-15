@@ -79,6 +79,48 @@ fn main() {
                 return;
             }
             let unit = a.last().unwrap();
+            if unit.starts_with("caveman-egress-") {
+                assert!(root && !unit.contains('/'));
+                let path = Path::new("/etc/systemd/system").join(unit);
+                let enabled = state.join(format!("timer-{unit}"));
+                match op {
+                    "show" if a.contains(&"--value") => {
+                        if path.is_file() || flag("foreign-timer") {
+                            println!("loaded");
+                        } else {
+                            println!("not-found");
+                            exit(4);
+                        }
+                    }
+                    "show" => {
+                        assert!(path.is_file());
+                        println!("LoadState=loaded\nFragmentPath={}", path.display());
+                        if flag("timer-dropin") {
+                            println!("DropInPaths=/etc/other.conf");
+                        }
+                    }
+                    "enable" => {
+                        assert!(unit.ends_with(".timer") && a.contains(&"--now") && path.is_file());
+                        if flag("timer-failed") {
+                            exit(1)
+                        }
+                        put(&enabled);
+                    }
+                    "disable" => {
+                        assert!(unit.ends_with(".timer") && a.contains(&"--now"));
+                        if enabled.exists() {
+                            fs::remove_file(enabled).unwrap();
+                        }
+                    }
+                    "is-enabled" | "is-active" => {
+                        if !enabled.is_file() || flag("timer-off") {
+                            exit(3)
+                        }
+                    }
+                    _ => exit(92),
+                }
+                return;
+            }
             let base = unit.strip_suffix(".service").unwrap();
             let src = unit_dir.join(format!("{base}.container"));
             let incompatible = src.is_file()
@@ -228,7 +270,7 @@ fn main() {
             ["image", "inspect", ..] => println!("{id}"),
             ["exec", _, "cat", "/etc/resolv.conf"] => println!(
                 "nameserver {}",
-                if flag("untrusted-resolver") {
+                if flag("untrusted-resolver") || flag("new-resolver") {
                     "192.168.70.154"
                 } else {
                     "192.168.70.153"
@@ -252,19 +294,34 @@ fn main() {
                 }
             }
             ["container", "inspect", "--format", fmt, name] => {
+                let ip = if flag("new-lease") {
+                    "10.88.20.9"
+                } else {
+                    "10.88.20.8"
+                };
+                let mac = if flag("new-mac") {
+                    "02:42:ac:11:00:09"
+                } else {
+                    "02:42:ac:11:00:08"
+                };
                 if fmt.contains("MacAddress") {
-                    println!("10.88.20.8 02:42:ac:11:00:08");
+                    if fmt.contains(".Image") {
+                        let image = if flag("wrong-image") {
+                            "2".repeat(64)
+                        } else {
+                            id.clone()
+                        };
+                        println!(
+                            "{image} {ip} {mac} {}",
+                            name.strip_prefix("caveman-").unwrap()
+                        );
+                    } else {
+                        println!("{ip} {mac}");
+                    }
                     return;
                 }
                 if *fmt == "{{.NetworkSettings.IPAddress}}" {
-                    println!(
-                        "{}",
-                        if flag("bad-nat") {
-                            "10.88.20.9"
-                        } else {
-                            "10.88.20.8"
-                        }
-                    );
+                    println!("{}", if flag("bad-nat") { "10.88.20.9" } else { ip });
                     return;
                 }
                 let label = if flag("foreign") {

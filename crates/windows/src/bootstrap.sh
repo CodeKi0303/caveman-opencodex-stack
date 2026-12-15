@@ -23,7 +23,8 @@ alpha4_control=e56cdb1b7bd6b60f7de7753202fd1d80f1d6b8fce925ad77f32822882aef65e7
 personal1_control=a44e7608c7dcc5ceb42c685d37a1c9927305ab6cb39f6741787ee0a97cc5aaf6
 alpha6_control=491a5a9ceabc6f7a5eff8e8cd37c56711337a48f7722c40f6421b229af29bb3a
 oauth1_control=515f936abde0fbd41ab5175d6aa9c9dea62fdd4cca4221db5b015a33dae220d8
-recognized_control() { [[ $1 == "$oauth1_control" || $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
+preserve1_control=eb80402e731a8e57b1557e038f1da7787b37814c30715dab0a24b4d826a5e0fb
+recognized_control() { [[ $1 == "$preserve1_control" || $1 == "$oauth1_control" || $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
 case "$mode" in inspect|install|issuer|controller|maintenance) ;; *) exit 2 ;; esac
 fail() { printf 'CAVE2_ERROR|%s\n' "$1"; exit 1; }
 caller=$(id -un) || fail invalid_owner
@@ -204,7 +205,7 @@ if [[ $mode == maintenance ]]; then
         case "$8" in
             check) [[ $# == 8 ]] || fail command ;;
             allow-gateway|allow-admin|allow-both|revoke) [[ $# == 8 && $EUID == 0 ]] || fail command ;;
-            allow-outbound|revoke-outbound) [[ $# == 9 && $EUID == 0 && $9 =~ ^[a-f0-9]{64}$ ]] || fail command ;;
+            allow-outbound|enable-outbound-auto|disable-outbound-auto|revoke-outbound) [[ $# == 9 && $EUID == 0 && $9 =~ ^[a-f0-9]{64}$ ]] || fail command ;;
             begin-probe|end-probe) [[ $# == 9 && $9 =~ ^[a-f0-9]{64}$ ]] || fail command ;;
             *) fail command ;;
         esac

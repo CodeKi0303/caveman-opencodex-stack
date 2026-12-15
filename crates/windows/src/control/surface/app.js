@@ -1285,7 +1285,12 @@
     const d = pod(),
       active = !disabled(573);
     const out = s.outbound;
-    const obstructed = out?.online && (out.stale || ['dns', 'https'].includes(out.state));
+    const refreshing = out?.auto === 'on' && out.stale;
+    const obstructed =
+      out?.online &&
+      (out.stale ||
+        ['dns', 'https'].includes(out.state) ||
+        ['review', 'conflict', 'paused'].includes(out.auto));
     append(
       m,
       s.deployment
@@ -1306,22 +1311,26 @@
       d?.web ? row(t('원본 웹', 'Dashboard'), field(475), String(d.web)) : null,
       row(
         t('서버에서 외부로', 'Pod to Internet'),
-        field(501),
+        field(501) + (out?.auto === 'on' ? t(' · 자동 갱신 켜짐', ' · Auto-refresh on') : ''),
         act(
-          obstructed && out.canApply
+          obstructed && out.canApply && !refreshing && out.auto !== 'conflict'
             ? t('허용 범위 검토', 'Review access')
             : t('외부 통신 확인', 'Review egress'),
           502,
-          obstructed ? 'main' : 'link',
+          obstructed && !refreshing ? 'main' : 'link',
         ),
       ),
       box(
         obstructed
-          ? out.stale
-            ? t('기존 규칙 갱신 필요', 'Refresh saved rules')
-            : out.state === 'dns'
-              ? t('Pod의 DNS 조회 실패', 'Pod DNS lookup failed')
-              : t('Pod의 HTTPS 연결 실패', 'Pod HTTPS failed')
+          ? refreshing
+            ? t('자동 갱신 대기 중', 'Waiting for automatic refresh')
+            : ['paused', 'review', 'conflict'].includes(out.auto)
+              ? t('자동 갱신 확인 필요', 'Check automatic refresh')
+              : out.stale
+                ? t('기존 규칙 갱신 필요', 'Refresh saved rules')
+                : out.state === 'dns'
+                  ? t('Pod의 DNS 조회 실패', 'Pod DNS lookup failed')
+                  : t('Pod의 HTTPS 연결 실패', 'Pod HTTPS failed')
           : t('연결 상태', 'Connection status'),
         field(476),
         active && !obstructed ? '' : 'attention',
@@ -1390,10 +1399,47 @@
     );
   }
   function outbound(m) {
+    m.classList.add('egress');
     const out = s.outbound;
     const pending = out?.canApply && !disabled(509);
+    const offer = out?.canEnableAuto && !disabled(581);
+    const stop = out?.canDisableAuto && !disabled(582);
+    const managed = out?.auto === 'on';
+    const warning = out?.auto === 'review' || out?.auto === 'conflict' || out?.auto === 'paused';
+    const autoLabel =
+      out?.auto === 'paused'
+        ? t('자동 갱신 중단됨', 'Refresh paused')
+        : out?.auto === 'conflict'
+          ? t('자동 갱신 설정 확인 필요', 'Timer conflict')
+          : out?.auto === 'review'
+            ? t('허용 범위 확인 필요', 'Review required')
+            : managed
+              ? t('자동 갱신 켜짐', 'Auto-refresh on')
+              : t('한 번 승인하고 자동 갱신', 'Approve once and keep rules updated');
+    const autoNote =
+      out?.auto === 'conflict'
+        ? t(
+            '등록 정보나 서비스 파일이 변경됐습니다. 서버에서 확인하기 전까지 규칙을 자동으로 바꾸지 않습니다.',
+            'Registration or unit files changed. Review them on the server before resuming.',
+          )
+        : out?.auto === 'paused'
+          ? t(
+              'Linux의 자동 갱신이 중단됐습니다. 현재 규칙을 검토한 뒤 다시 켜세요.',
+              'The Linux timer is inactive. Review the current rules before resuming.',
+            )
+          : out?.auto === 'review'
+            ? t(
+                '현재 설정이 승인 범위와 다르거나 확인되지 않았습니다. 새 DNS 서버는 직접 검토해야 합니다.',
+                'The current settings differ from the approved scope or could not be verified. New resolvers require review.',
+              )
+            : t(
+                '창을 닫아도 Linux가 5분마다 이 Pod와 대상 도메인의 IP 변경을 확인해 UFW 규칙을 갱신합니다. PC 접속 권한은 유지합니다.',
+                'Linux checks this Pod’s IP, MAC and the listed hosts every five minutes, even with this window closed. PC access stays unchanged.',
+              );
     const state = out?.stale
-      ? t('주소 변경 · 규칙 갱신 필요', 'Addresses changed · review access')
+      ? managed
+        ? t('자동 갱신 대기 중', 'Waiting for refresh')
+        : t('주소 변경 · 규칙 갱신 필요', 'Addresses changed · review access')
       : out?.state === 'dns'
         ? t('DNS 조회 실패', 'DNS lookup failed')
         : out?.state === 'https'
@@ -1418,22 +1464,26 @@
             status(state, out.state === 'tls' && !out.stale),
           )
         : null,
-      pending
-        ? box(
-            t('이 Pod를 쓰는 모든 기기에 적용됩니다', 'Applies to every device on this Pod'),
-            t(
-              '승인한 규칙은 Linux UFW에 저장합니다. PC를 바꿔도 유지됩니다. Pod나 목적지 주소가 달라지면 다시 확인하세요.',
-              'Approved rules are stored in Linux UFW for this Pod. Recheck if Pod or destination addresses change.',
-            ),
-            'attention',
-          )
-        : box(field(505), field(508), out?.state === 'tls' ? '' : 'attention'),
+      offer || managed || warning
+        ? box(autoLabel, autoNote, warning ? 'attention' : '')
+        : pending
+          ? box(
+              t('이 Pod를 쓰는 모든 기기에 적용됩니다', 'Applies to every device on this Pod'),
+              t(
+                '승인한 규칙은 Linux UFW에 저장합니다. PC를 바꿔도 유지됩니다. Pod나 목적지 주소가 달라지면 다시 확인하세요.',
+                'Approved rules are stored in Linux UFW for this Pod. Recheck if Pod or destination addresses change.',
+              ),
+              'attention',
+            )
+          : box(field(505), field(508), out?.state === 'tls' ? '' : 'attention'),
+      warning && !offer && field(508) ? hint(field(508)) : null,
       hint(field(504)),
-      row('DNS', field(506)),
-      row('HTTPS', field(507)),
+      row('DNS · UDP/TCP 53', '', field(506).split(/\r?\n/).at(-1)),
+      row('HTTPS · TCP 443', '', field(507).split(/\r?\n/).at(-1)),
       buttons(
         act(t('다시 검사', 'Recheck'), 512),
-        pending
+        pending && offer ? act(t('현재 주소만 허용…', 'Fixed addresses only…'), 509, 'flat') : null,
+        pending && !offer
           ? act(
               out.stale
                 ? t('규칙 갱신 후 재검사…', 'Refresh and recheck…')
@@ -1442,15 +1492,44 @@
               'main',
             )
           : null,
+        offer
+          ? act(
+              managed
+                ? t('지금 갱신…', 'Refresh now…')
+                : out.auto === 'review'
+                  ? t('다시 승인하고 갱신…', 'Review and refresh…')
+                  : out.auto === 'paused'
+                    ? t('자동 갱신 다시 켜기…', 'Resume auto-refresh…')
+                    : out.canApply
+                      ? t('허용 및 자동 갱신…', 'Allow and auto-refresh…')
+                      : t('자동 갱신 켜기…', 'Enable auto-refresh…'),
+              581,
+              'main',
+            )
+          : null,
       ),
-      pending
+      pending || (offer && out?.state !== 'tls')
         ? act(t('지금은 건너뛰기 · 로컬 모델만 사용', 'Skip for now · local models only'), 511, 'link')
         : null,
-      disabled(510)
+      disabled(510) && !stop
         ? null
         : section(
             t('저장한 외부 규칙 관리', 'Manage saved outbound rules'),
-            buttons(act(t('허용 취소…', 'Revoke…'), 510, 'danger')),
+            div(
+              '',
+              stop
+                ? hint(
+                    t(
+                      '자동 갱신만 끄면 현재 규칙은 남습니다. 허용을 취소하면 이 Pod의 자동 갱신과 외부 규칙이 함께 제거됩니다.',
+                      'Stopping refresh keeps the current rules. Revoking access also removes this Pod’s outbound rules.',
+                    ),
+                  )
+                : null,
+              buttons(
+                stop ? act(t('자동 갱신 끄기…', 'Stop auto-refresh…'), 582) : null,
+                disabled(510) ? null : act(t('외부 허용 취소…', 'Revoke access…'), 510, 'danger'),
+              ),
+            ),
           ),
     );
   }

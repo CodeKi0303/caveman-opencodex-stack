@@ -156,7 +156,9 @@ fn forwarding_ready(filter: &str) -> bool {
             .any(|s| s == "-A FORWARD -j ufw-after-forward")
 }
 
-pub(super) fn inspect(pod: &Instance, from: Ipv4Addr) -> std::result::Result<Route, &'static str> {
+// The local egress worker checks the same UFW forwarding and exact Podman
+// mapping as a review. It has no SSH peer and cannot build an inbound Route.
+fn mapped_bridge(pod: &Instance) -> std::result::Result<(Ipv4Addr, String), &'static str> {
     let status = checked(system_tool("ufw").arg("status")).map_err(|_| "unsupported")?;
     if !status.lines().any(|s| s == "Status: active") {
         return Err("inactive");
@@ -175,13 +177,9 @@ pub(super) fn inspect(pod: &Instance, from: Ipv4Addr) -> std::result::Result<Rou
     ]))
     .ok()
     .and_then(|s| s.parse::<Ipv4Addr>().ok())
-    .filter(|i| i.is_private() && *i != from && *i != pod.bind)
+    .filter(|i| i.is_private() && *i != pod.bind)
     .ok_or("mapping")?;
-    let inbound = via(from, Some(pod.bind)).ok_or("source")?;
     let outbound = via(inner, None).ok_or("mapping")?;
-    if inbound == outbound {
-        return Err("mapping");
-    }
     let (api, ui) = pod.listeners();
     let mut nat =
         checked(system_tool("nft").args(["list", "table", "inet", "netavark"])).unwrap_or_default();
@@ -196,6 +194,16 @@ pub(super) fn inspect(pod: &Instance, from: Ipv4Addr) -> std::result::Result<Rou
     {
         return Err("mapping");
     }
+    Ok((inner, outbound))
+}
+
+pub(super) fn inspect(pod: &Instance, from: Ipv4Addr) -> std::result::Result<Route, &'static str> {
+    let (inner, outbound) = mapped_bridge(pod)?;
+    let inbound = via(from, Some(pod.bind)).ok_or("source")?;
+    if inner == from || inbound == outbound {
+        return Err("mapping");
+    }
+    let (api, ui) = pod.listeners();
     // Log evidence is optional. A timeout with no matching log is not a confirmed drop.
     let logs = checked(system_tool("journalctl").args([
         "-k",
@@ -401,12 +409,13 @@ fn replace_file(before: &str, after: &str) -> Result<()> {
 /// Serialize the application changes, preflight the full persistent file and
 /// Commit only the requested deltas to the running filter. Never restart UFW.
 pub(super) fn commit(add: &[String], remove: &[String]) -> Result<usize> {
-    commit_checked(add, remove, || Ok(()))
+    commit_checked(add, remove, |_| Ok(()), || Ok(()))
 }
 
 fn commit_checked(
     add: &[String],
     remove: &[String],
+    preflight: impl FnOnce(&str) -> Result<()>,
     verify: impl FnOnce() -> Result<()>,
 ) -> Result<usize> {
     if add.is_empty() && remove.is_empty() {
@@ -417,6 +426,7 @@ fn commit_checked(
     dir.try_lock()
         .map_err(|_| anyhow!("firewall operation in progress"))?;
     let old = read_file()?.context("UFW unavailable")?;
+    preflight(&old)?;
     let next = rewrite(&old, add, remove)?;
     let active = forwarding_ready(&checked(
         system_tool("iptables-save").args(["-t", "filter"]),

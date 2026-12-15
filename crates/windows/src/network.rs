@@ -21,6 +21,8 @@ pub(crate) enum Change {
     AllowBoth,
     Revoke,
     AllowOutbound([u8; 32]),
+    EnableOutboundAuto([u8; 32]),
+    DisableOutboundAuto([u8; 32]),
     RevokeOutbound([u8; 32]),
     BeginProbe([u8; 32]),
     EndProbe([u8; 32]),
@@ -34,6 +36,8 @@ impl Change {
             Self::AllowBoth => "allow-both",
             Self::Revoke => "revoke",
             Self::AllowOutbound(_) => "allow-outbound",
+            Self::EnableOutboundAuto(_) => "enable-outbound-auto",
+            Self::DisableOutboundAuto(_) => "disable-outbound-auto",
             Self::RevokeOutbound(_) => "revoke-outbound",
             Self::BeginProbe(_) => "begin-probe",
             Self::EndProbe(_) => "end-probe",
@@ -90,6 +94,8 @@ impl Request<'_> {
         );
         match self.change {
             Change::AllowOutbound(d)
+            | Change::EnableOutboundAuto(d)
+            | Change::DisableOutboundAuto(d)
             | Change::RevokeOutbound(d)
             | Change::BeginProbe(d)
             | Change::EndProbe(d) => {
@@ -150,6 +156,7 @@ pub(crate) struct Report {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Outbound {
     pub oauth: bool,
+    pub auto: String,
     pub state: String,
     pub status: Option<u16>,
     pub policy: String,
@@ -162,6 +169,20 @@ pub(crate) struct Outbound {
     pub can_apply: bool,
 }
 impl Outbound {
+    pub fn can_enable_auto(&self) -> bool {
+        matches!(self.auto.as_str(), "off" | "paused" | "review" | "on")
+            && self.policy == "ready"
+            && self.ip.is_some()
+            && !self.https.is_empty()
+            && (self.can_apply || self.owned > 0)
+            && (self.auto != "on" || self.stale)
+    }
+    pub fn can_disable_auto(&self) -> bool {
+        matches!(self.auto.as_str(), "on" | "review" | "paused")
+    }
+    pub fn can_allow_fixed(&self) -> bool {
+        self.can_apply && matches!(self.auto.as_str(), "off" | "")
+    }
     pub fn domains(&self) -> &'static str {
         if self.oauth {
             "chatgpt.com, auth.openai.com"
@@ -178,6 +199,13 @@ impl Outbound {
             return Ok(Self::default());
         }
         let state = v["state"].as_str().context(bad)?;
+        let auto = match v.get("auto") {
+            None => "",
+            Some(x) => x
+                .as_str()
+                .filter(|m| matches!(*m, "off" | "on" | "paused" | "review" | "conflict"))
+                .context(bad)?,
+        };
         let oauth = match v.get("oauth") {
             Some(value) => value.as_bool().context(bad)?,
             None => false,
@@ -196,6 +224,8 @@ impl Outbound {
         let stale = v["stale"].as_bool().context(bad)?;
         ensure!(
             matches!(state, "dns" | "https" | "tls" | "unknown")
+                && (root || matches!(auto, "" | "off"))
+                && (!matches!(auto, "on" | "paused") || count > 0)
                 && matches!(
                     policy,
                     "ready"
@@ -239,6 +269,7 @@ impl Outbound {
         }
         Ok(Self {
             oauth,
+            auto: auto.into(),
             state: state.into(),
             status,
             policy: policy.into(),
@@ -283,6 +314,25 @@ fn invalid() -> &'static str {
 
 pub(crate) fn failure(stderr: &[u8]) -> &'static str {
     let message = String::from_utf8_lossy(stderr);
+    if message.contains("recovery required") {
+        return t(
+            "외부 통신 변경을 되돌렸는지 확인할 수 없습니다. 서버에서 UFW와 자동 갱신 상태를 확인하세요.",
+            "Check the UFW rules and refresh timer on the server. Recovery was not confirmed.",
+        );
+    }
+    if message.contains("outbound auto tool unavailable") {
+        return t(
+            "자동 갱신에 필요한 Linux 도구를 확인하지 못했습니다. Pod 구성에서 도구를 갱신하고 다시 검사하세요.",
+            "The installed Linux tool could not be verified. Update it under Pod settings and recheck.",
+        );
+    }
+    if message.contains("outbound auto registration conflict") || message.contains("outbound timer")
+    {
+        return t(
+            "자동 갱신의 등록 상태와 systemd 설정을 확인하세요. 직접 편집한 설정은 덮어쓰지 않습니다.",
+            "Check the managed timer and systemd configuration. Custom unit files will not be overwritten.",
+        );
+    }
     if message.contains("outbound plan changed") || message.contains("outbound plan unavailable") {
         return t(
             "Pod 또는 목적지 주소가 바뀌었습니다. 다시 검사한 뒤 허용 범위를 확인하세요.",

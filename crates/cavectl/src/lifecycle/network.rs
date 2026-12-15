@@ -15,6 +15,8 @@ enum Operation {
     AllowBoth,
     Revoke,
     AllowOutbound,
+    EnableOutboundAuto,
+    DisableOutboundAuto,
     RevokeOutbound,
     BeginProbe,
     EndProbe,
@@ -158,7 +160,10 @@ pub(super) fn run(paths: &Layout, r: Request, json: bool) -> Result<()> {
         );
         return Ok(());
     }
-    let outbound = matches!(r.operation, AllowOutbound | RevokeOutbound);
+    let outbound = matches!(
+        r.operation,
+        AllowOutbound | EnableOutboundAuto | DisableOutboundAuto | RevokeOutbound
+    );
     ensure!(outbound == r.review.is_some(), "invalid review scope");
     if !r.read_only() && !outbound {
         ensure!(paths.system && same_source, "network permission denied");
@@ -233,18 +238,54 @@ pub(super) fn run(paths: &Layout, r: Request, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn detach(paths: &Layout, pod: &Instance) -> Result<Vec<String>> {
+pub(super) fn refresh_outbound(paths: &Layout, name: &Name, pin: &str) -> Result<usize> {
+    ensure!(paths.system && hex_digest(pin), "network permission denied");
+    let pod = paths.read(name)?;
+    ensure!(
+        pod.fingerprint_sha256.eq_ignore_ascii_case(pin),
+        "selected Pod identity changed"
+    );
+    firewall::outbound::refresh(paths, &pod)
+}
+
+pub(super) fn after_start(paths: &Layout, pod: &Instance) {
+    if paths.system && firewall::outbound::refresh(paths, pod).is_err() {
+        // The service is up. An egress problem is not an image failure.
+        eprintln!("Check the saved outbound policy for this Pod.");
+    }
+}
+
+pub(super) struct Detached {
+    rules: Vec<String>,
+    grant: Option<firewall::outbound::Grant>,
+}
+
+pub(super) fn detach(paths: &Layout, pod: &Instance) -> Result<Detached> {
     if !paths.system {
-        return Ok(vec![]);
+        return Ok(Detached {
+            rules: vec![],
+            grant: None,
+        });
     }
     let mut rules = firewall::owned(pod, None)?;
     rules.extend(firewall::outbound::owned(pod)?);
-    firewall::commit(&[], &rules)?;
-    Ok(rules)
+    let grant = firewall::outbound::detach(paths, pod)?;
+    if let Err(e) = firewall::commit(&[], &rules) {
+        if let Some(previous) = grant {
+            firewall::outbound::reattach(paths, pod, &previous)
+                .context("outbound timer recovery required")?;
+        }
+        return Err(e);
+    }
+    Ok(Detached { rules, grant })
 }
 
-pub(super) fn restore(rules: &[String]) -> Result<()> {
-    firewall::commit(rules, &[]).map(|_| ())
+pub(super) fn restore(paths: &Layout, pod: &Instance, removed: &Detached) -> Result<()> {
+    firewall::commit(&removed.rules, &[])?;
+    if let Some(previous) = &removed.grant {
+        firewall::outbound::reattach(paths, pod, previous)?;
+    }
+    Ok(())
 }
 
 // The owner writes only a verifier on the read-only secrets mount. It is not

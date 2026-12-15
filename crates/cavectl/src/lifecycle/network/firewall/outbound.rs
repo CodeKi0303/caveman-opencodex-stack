@@ -2,6 +2,8 @@
 //! traffic, existing resolvers and pinned provider hosts' public IPv4s can match.
 use super::*;
 use std::collections::BTreeSet;
+mod automatic;
+pub(in crate::lifecycle::network) use automatic::Grant;
 
 fn domains(pod: &Instance) -> &'static [&'static str] {
     // Only the server-auth Pod exchanges its own OAuth authorization.
@@ -207,6 +209,8 @@ pub(in crate::lifecycle::network) fn owned(p: &Instance) -> Result<Vec<String>> 
 struct Plan {
     status: &'static str,
     src: Option<Ipv4Addr>,
+    mac: String,
+    bridge: String,
     dns: Vec<Ipv4Addr>,
     https: Vec<Ipv4Addr>,
     rules: Vec<String>,
@@ -229,7 +233,7 @@ impl Plan {
     }
 }
 
-fn endpoints(p: &Instance, route: &Route, include_dns: bool) -> Result<Plan> {
+fn endpoints(p: &Instance, bridge: &str, include_dns: bool) -> Result<Plan> {
     let name = format!("caveman-{}", p.name);
     let metadata = checked(tool("podman").args([
         "container",
@@ -241,10 +245,7 @@ fn endpoints(p: &Instance, route: &Route, include_dns: bool) -> Result<Plan> {
     let (ip, mac) = metadata.split_once(' ').context("mapping")?;
     let ip: Ipv4Addr = ip.parse()?;
     let dev = via(ip, None).context("mapping")?;
-    ensure!(
-        dev == route.outbound && mac_ok(mac) && ip.is_private(),
-        "mapping"
-    );
+    ensure!(dev == bridge && mac_ok(mac) && ip.is_private(), "mapping");
     let src = Interface {
         ip,
         mac: mac.to_ascii_lowercase(),
@@ -285,6 +286,8 @@ fn endpoints(p: &Instance, route: &Route, include_dns: bool) -> Result<Plan> {
     Ok(Plan {
         status: "ready",
         src: Some(ip),
+        mac: src.mac,
+        bridge: src.dev,
         dns,
         https: addresses.into_iter().collect(),
         rules: rules.into_iter().collect(),
@@ -347,21 +350,11 @@ fn resolve_plan(
     if !health || outcome == Probe::Unknown {
         return fail("probe");
     }
-    let configured = paths.dir(&p.name).join("runtime-proxy.env");
-    if fs::read_to_string(configured).is_ok_and(|v| {
-        v.lines().any(|s| {
-            s.split_once('=').is_some_and(|(k, v)| {
-                matches!(
-                    k,
-                    "HTTP_PROXY" | "HTTPS_PROXY" | "http_proxy" | "https_proxy"
-                ) && !v.trim().is_empty()
-            })
-        })
-    }) {
+    if uses_proxy(paths, p) {
         return fail("proxy");
     }
     let with_dns = outcome == Probe::Dns || old.iter().any(|s| s.contains("-dns -j ACCEPT"));
-    let mut next = match endpoints(p, route, with_dns) {
+    let mut next = match endpoints(p, &route.outbound, with_dns) {
         Ok(v) => v,
         Err(e) => {
             return fail(match e.to_string().as_str() {
@@ -379,31 +372,135 @@ fn resolve_plan(
 fn change_set(want: &[String], old: &[String]) -> Vec<String> {
     old.iter().filter(|s| !want.contains(s)).cloned().collect()
 }
-fn apply(p: &Instance, plan: &Plan, allow: bool) -> Result<(usize, Probe)> {
-    if !allow {
-        ensure!(!plan.existing.is_empty(), "no managed outbound rules");
-        let changed = commit(&[], &plan.existing)?;
-        return Ok((changed, probe(p)));
-    }
+fn check_source(p: &Instance, plan: &Plan) -> Result<()> {
+    let (ip, dev) = mapped_bridge(p).map_err(|_| anyhow!("outbound network mapping changed"))?;
+    let inspected = checked(tool("podman").args([
+        "container", "inspect", "--format",
+        r#"{{.Image}} {{.NetworkSettings.IPAddress}} {{.NetworkSettings.MacAddress}} {{ index .Config.Labels "io.caveman.instance" }}"#,
+        &format!("caveman-{}",p.name),
+    ]))?;
+    let words = inspected.split_ascii_whitespace().collect::<Vec<_>>();
     ensure!(
-        plan.status == "ready" && plan.can_apply && !plan.rules.is_empty(),
+        words.len() == 4
+            && words[0].trim_start_matches("sha256:") == p.image_id.trim_start_matches("sha256:")
+            && words[1] == ip.to_string()
+            && plan.src == Some(ip)
+            && words[2].eq_ignore_ascii_case(&plan.mac)
+            && words[3] == p.name.to_string()
+            && dev == plan.bridge,
+        "outbound network mapping changed"
+    );
+    Ok(())
+}
+
+fn apply(
+    p: &Instance,
+    plan: &Plan,
+    complete: impl FnOnce() -> Result<()>,
+) -> Result<(usize, Probe)> {
+    ensure!(
+        plan.status == "ready" && !plan.rules.is_empty(),
         "outbound plan unavailable"
     );
     let remove = change_set(&plan.rules, &plan.existing);
     let mut after = Probe::Unknown;
-    let changed = commit_checked(&plan.rules, &remove, || {
-        after = probe(p);
-        if !matches!(after, Probe::Tls(_)) {
-            sleep(Duration::from_millis(500));
+    let count = commit_checked(
+        &plan.rules,
+        &remove,
+        |original| {
+            ensure!(
+                parse_rules(p, original)? == plan.existing,
+                "outbound plan changed"
+            );
+            check_source(p, plan)
+        },
+        || {
             after = probe(p);
-        }
-        ensure!(
-            matches!(after, Probe::Tls(_)),
-            "outbound HTTPS failed, reverted"
-        );
-        Ok(())
-    })?;
-    Ok((changed, after))
+            if !matches!(after, Probe::Tls(_)) {
+                sleep(Duration::from_millis(500));
+                after = probe(p);
+            }
+            ensure!(
+                matches!(after, Probe::Tls(_)),
+                "outbound HTTPS failed, reverted"
+            );
+            check_source(p, plan)?;
+            ensure!(owned(p)? == plan.rules, "outbound plan changed");
+            complete()
+        },
+    )?;
+    Ok((count, after))
+}
+
+pub(in crate::lifecycle::network) fn detach(paths: &Layout, p: &Instance) -> Result<Option<Grant>> {
+    automatic::disable(paths, p)
+}
+
+pub(in crate::lifecycle::network) fn reattach(
+    paths: &Layout,
+    p: &Instance,
+    previous: &Grant,
+) -> Result<()> {
+    automatic::install(paths, p, previous)
+}
+
+fn uses_proxy(paths: &Layout, p: &Instance) -> bool {
+    let file = paths.dir(&p.name).join("runtime-proxy.env");
+    if private(&file, false).is_err() || !file.metadata().is_ok_and(|f| f.len() <= 32768) {
+        return true;
+    }
+    let Ok(text) = fs::read_to_string(file) else {
+        return true;
+    };
+    zeroize::Zeroizing::new(text).lines().any(|line| {
+        line.split_once('=').is_some_and(|(key, value)| {
+            matches!(
+                key,
+                "HTTP_PROXY" | "HTTPS_PROXY" | "http_proxy" | "https_proxy"
+            ) && !value.trim().is_empty()
+        })
+    })
+}
+
+pub(in crate::lifecycle::network) fn refresh(paths: &Layout, p: &Instance) -> Result<usize> {
+    ensure!(paths.system, "network permission denied");
+    let Some(approval) = automatic::load(paths, p)? else {
+        return Ok(0);
+    };
+    if !automatic::enabled(p) || !active(&p.name)? {
+        return Ok(0);
+    }
+    ensure!(
+        p.bind.is_private() && !uses_proxy(paths, p),
+        "outbound scope needs review"
+    );
+    certificate(paths, p)?;
+    verify_container(&p.name, false)?;
+    let health = health(paths, p)?;
+    if health["maintenance"] != false {
+        return Ok(0);
+    }
+    let (ip, dev) = mapped_bridge(p).map_err(|_| anyhow!("outbound network mapping changed"))?;
+    let mut plan = endpoints(p, &dev, approval.includes_dns())?;
+    plan.existing = owned(p)?;
+    ensure!(
+        Some(ip) == plan.src && approval.permits(p, &plan),
+        "outbound scope needs review"
+    );
+    if plan.rules == plan.existing && plan.rules.iter().all(|rule| live(rule)) {
+        // A steady-state timer checks the mapping, resolver and destinations
+        // without making a model request or issuing an HTTPS probe.
+        return Ok(0);
+    }
+    let (changed, _) = apply(p, &plan, || automatic::update(paths, p, &approval, &plan))?;
+    Ok(changed)
+}
+
+fn review(p: &Instance, plan: &Plan, mode: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{}\n{mode}", plan.digest(p)))
+    )
 }
 
 pub(in crate::lifecycle::network) fn check(
@@ -415,21 +512,66 @@ pub(in crate::lifecycle::network) fn check(
     healthy: bool,
     changed: &mut usize,
 ) -> Result<Value> {
+    use Operation::*;
     let mut outcome = if healthy { probe(p) } else { Probe::Unknown };
     let mut plan = resolve_plan(p, route, source, paths, healthy, outcome);
+    let mode = |plan: &Plan| {
+        if paths.system && source {
+            automatic::state(paths, p, plan)
+        } else {
+            "off"
+        }
+    };
+    let mut auto = mode(&plan);
     if matches!(
         req.operation,
-        Operation::AllowOutbound | Operation::RevokeOutbound
+        AllowOutbound | RevokeOutbound | EnableOutboundAuto | DisableOutboundAuto
     ) {
         ensure!(paths.system && source, "network permission denied");
         ensure!(
-            req.review.as_deref() == Some(plan.digest(p).as_str()),
+            req.review.as_deref() == Some(review(p, &plan, auto).as_str()),
             "outbound plan changed"
         );
         check_snapshot(paths, req)?;
         ensure!(owned(p)? == plan.existing, "outbound plan changed");
-        (*changed, outcome) = apply(p, &plan, req.operation == Operation::AllowOutbound)?;
+        ensure!(auto != "conflict", "outbound auto registration conflict");
+        match req.operation {
+            DisableOutboundAuto => {
+                ensure!(automatic::disable(paths, p)?.is_some(), "no outbound timer");
+            }
+            RevokeOutbound => {
+                ensure!(!plan.existing.is_empty(), "no managed outbound rules");
+                *changed = commit_checked(
+                    &[],
+                    &plan.existing,
+                    |old| {
+                        ensure!(
+                            parse_rules(p, old)? == plan.existing,
+                            "outbound plan changed"
+                        );
+                        Ok(())
+                    },
+                    || automatic::disable(paths, p).map(|_| ()),
+                )?;
+                outcome = probe(p);
+            }
+            EnableOutboundAuto => {
+                ensure!(
+                    plan.can_apply || !plan.existing.is_empty(),
+                    "outbound plan unavailable"
+                );
+                (*changed, outcome) = apply(p, &plan, || {
+                    automatic::install(paths, p, &Grant::new(p, &plan))
+                })?;
+            }
+            AllowOutbound => {
+                ensure!(plan.can_apply && auto == "off", "outbound plan unavailable");
+                (*changed, outcome) = apply(p, &plan, || Ok(()))?;
+            }
+            _ => unreachable!(),
+        }
         plan = resolve_plan(p, route, source, paths, healthy, outcome);
+        auto = mode(&plan);
     }
     let status = match outcome {
         Probe::Tls(status) => Some(status),
@@ -437,8 +579,8 @@ pub(in crate::lifecycle::network) fn check(
     };
     Ok(
         json!({"state":outcome.code(),"http":status,"policy":plan.status,"oauth":p.auth=="server",
-        "ip":plan.src,"dns":plan.dns,"https":plan.https,"review":plan.digest(p),
-        "owned":plan.existing.len(),"stale":plan.stale,"can_apply":plan.can_apply}),
+        "ip":plan.src,"dns":plan.dns,"https":plan.https,"review":review(p,&plan,auto),
+        "owned":plan.existing.len(),"stale":plan.stale,"can_apply":plan.can_apply,"auto":auto}),
     )
 }
 
@@ -457,6 +599,45 @@ mod tests {
             auth: "forward".into(),
             fingerprint_sha256: "f".repeat(64),
         }
+    }
+    #[test]
+    fn grant_keeps_pod_and_dns_scope_but_allows_public_and_lease_rotation() {
+        let original = test_pod();
+        let mut plan = Plan {
+            rules: vec!["old".into()],
+            dns: vec!["192.168.1.1".parse().unwrap()],
+            ..Plan::default()
+        };
+        let grant = Grant::new(&original, &plan);
+        // Missing/deleted entries cannot be silently recreated.
+        assert!(!grant.permits(&original, &plan));
+        plan.existing = plan.rules;
+        plan.rules = vec!["new".into()];
+        assert!(grant.permits(&original, &plan));
+        let mut changed = original.clone();
+        changed.image_id = format!("sha256:{}", "5".repeat(64));
+        assert!(grant.permits(&changed, &plan));
+        for i in 0..6 {
+            let mut other = original.clone();
+            match i {
+                0 => other.name = "other".parse().unwrap(),
+                1 => other.fingerprint_sha256 = "d".repeat(64),
+                2 => other.bind = "192.168.20.43".parse().unwrap(),
+                3 => other.auth = "server".into(),
+                4 => other.port += 1,
+                _ => other.admin_port = Some(11228),
+            }
+            assert!(!grant.permits(&other, &plan));
+        }
+        plan.dns[0] = "192.168.1.2".parse().unwrap();
+        assert!(!grant.permits(&original, &plan));
+        plan.dns[0] = "192.168.1.1".parse().unwrap();
+        plan.existing[0] = "external edit".into();
+        assert!(!grant.permits(&original, &plan));
+        assert_ne!(
+            review(&original, &plan, "off"),
+            review(&original, &plan, "on")
+        );
     }
     #[test]
     fn oauth_egress_is_server_only_and_reviewed_as_one_bounded_set() {

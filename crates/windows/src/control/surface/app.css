@@ -766,6 +766,22 @@ body {
 #root .panel .hint {
   font-size: 13px;
 }
+#root .single.egress {
+  padding-block: 21px;
+}
+#root .egress .head {
+  margin-bottom: 10px;
+}
+#root .egress .row {
+  padding: 10px 0;
+}
+#root .egress .row .value {
+  flex: 1 1 185px;
+  font-variant-numeric: tabular-nums;
+}
+#root .egress .buttons {
+  margin-top: 14px;
+}
 @keyframes spin {
   to {
     transform: rotate(360deg);

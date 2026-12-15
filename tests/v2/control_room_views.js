@@ -368,6 +368,72 @@
       });
       test('Pod outbound');
       assert(!main().querySelector('[data-action="509"]'), 'no unavailable write');
+      const renewable = { ...blocked, auto: 'off', canEnableAuto: true, canDisableAuto: false };
+      const renewing = {
+        ...renewable,
+        state: 'tls',
+        auto: 'on',
+        saved: 3,
+        canApply: false,
+        canEnableAuto: false,
+        canDisableAuto: true,
+      };
+      scene(30, { outbound: renewable, disabled: [510, 582], failed: true });
+      test('Pod 외부 통신');
+      assert(main().innerText.includes('5분마다'), 'automatic interval explained');
+      assert(main().querySelector('.main').dataset.action === '581', 'offer automatic maintenance');
+      assert(main().querySelector('[data-action="509"]'), 'fixed option is still available');
+      assert(!main().querySelector('[data-action="582"]'), 'do not show stop when off');
+      click('허용 및 자동 갱신…');
+      assert(!Object.keys(flow(581, 29, { outbound: renewing })).length, 'no client-supplied auto scope');
+      test('연결 확인');
+      assert(main().innerText.includes('자동 갱신 켜짐'), 'saved state on connection page');
+      click(502);
+      flow(502, 30, { outbound: renewing, disabled: [509, 581] });
+      test('Pod 외부 통신');
+      assert(!main().querySelector('[data-action="581"]'), 'no duplicate enable');
+      main().querySelector('details').open = true;
+      test('Pod 외부 통신');
+      click('자동 갱신 끄기…');
+      assert(
+        !Object.keys(flow(582, 29, { outbound: { ...renewing, auto: 'off' } })).length,
+        'stop leaves rules',
+      );
+      scene(30, {
+        outbound: { ...renewable, state: 'tls', saved: 3, canApply: false },
+        disabled: [509, 582],
+      });
+      test('Pod 외부 통신');
+      assert(main().innerText.includes('자동 갱신 켜기'), 'adopt existing manual rules');
+      for (const mode of ['review', 'paused', 'conflict']) {
+        scene(30, {
+          outbound: {
+            ...renewing,
+            auto: mode,
+            canEnableAuto: mode !== 'conflict',
+            canDisableAuto: mode !== 'conflict',
+          },
+          disabled: mode === 'conflict' ? [509, 510, 581, 582] : [509],
+          ko: mode !== 'paused',
+        });
+        test();
+        assert(
+          !!main().querySelector('[data-action="581"]') === (mode !== 'conflict'),
+          'no auto writes on conflict',
+        );
+      }
+      scene(30, {
+        outbound: { ...renewing, state: 'https', stale: true, canApply: true, canEnableAuto: true },
+        disabled: [509],
+      });
+      test('Pod 외부 통신');
+      assert(main().innerText.includes('지금 갱신'), 'refresh without changing policy');
+      scene(29, { outbound: { ...renewing, stale: true, canApply: true } });
+      test('연결 확인');
+      assert(
+        main().innerText.includes('자동 갱신 대기') && !main().innerText.includes('허용 범위 검토'),
+        'approved IP change does not require re-consent',
+      );
       scene(29);
       test('연결 확인');
       click('이 PC 바로 연결…');

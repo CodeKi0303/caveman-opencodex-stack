@@ -229,6 +229,26 @@ fn outbound_requires_confirmed_root_and_an_exact_review() {
       "https":["1.1.1.1"],"stale":false,"can_apply":true,"owned":0,"review":"c".repeat(64)});
     let proposal = Outbound::parse(&doc, true).unwrap();
     assert_eq!(proposal.domains(), "chatgpt.com");
+    assert!(!proposal.can_enable_auto());
+    let mut auto = doc.clone();
+    auto["auto"] = json!("off");
+    assert!(Outbound::parse(&auto, true).unwrap().can_enable_auto());
+    auto["auto"] = json!("on");
+    assert!(Outbound::parse(&auto, true).is_err());
+    auto["owned"] = json!(3);
+    auto["can_apply"] = json!(false);
+    let current = Outbound::parse(&auto, true).unwrap();
+    assert!(current.can_disable_auto() && !current.can_enable_auto() && !current.can_allow_fixed());
+    for state in ["paused", "review"] {
+        auto["auto"] = json!(state);
+        let row = Outbound::parse(&auto, true).unwrap();
+        assert!(row.can_disable_auto() && row.can_enable_auto() && !row.can_allow_fixed());
+    }
+    auto["auto"] = json!("conflict");
+    let conflict = Outbound::parse(&auto, true).unwrap();
+    assert!(
+        !conflict.can_enable_auto() && !conflict.can_disable_auto() && !conflict.can_allow_fixed()
+    );
     let mut pool = doc.clone();
     pool["oauth"] = json!(true);
     assert_eq!(
@@ -242,6 +262,7 @@ fn outbound_requires_confirmed_root_and_an_exact_review() {
         ("ip", Value::Null),
         ("review", json!("bad")),
         ("oauth", json!("yes")),
+        ("auto", json!("unexpected")),
         ("dns", json!(["127.0.0.1"])),
         ("https", json!([])),
         ("owned", json!(99999)),
@@ -265,6 +286,24 @@ fn outbound_requires_confirmed_root_and_an_exact_review() {
     );
     r.change = Change::RevokeOutbound(proposal.review);
     assert!(r.args("user").is_err());
+    for (action, word) in [
+        (
+            Change::EnableOutboundAuto(proposal.review),
+            "enable-outbound-auto",
+        ),
+        (
+            Change::DisableOutboundAuto(proposal.review),
+            "disable-outbound-auto",
+        ),
+    ] {
+        r.change = action;
+        assert!(r.args("user").is_err());
+        assert!(
+            r.args("root")
+                .unwrap()
+                .ends_with(&format!(" {word} {}", "c".repeat(64)))
+        );
+    }
     r.change = Change::BeginProbe([7; 32]);
     assert!(r.args("user").unwrap().contains("begin-probe"));
 }

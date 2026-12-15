@@ -51,6 +51,12 @@ enum Action {
     },
     /// Inspect a Pod's LAN path or manage explicitly approved access from this SSH client.
     Network(lifecycle::network::Request),
+    /// Reconcile only a previously approved outbound policy (system timer).
+    RefreshOutbound {
+        name: Name,
+        #[arg(long)]
+        fingerprint: String,
+    },
     /// Unregister one Pod. Retain its complete data in the owner's private archive.
     Delete {
         name: Name,

@@ -130,7 +130,7 @@ fn archive(paths: &Layout, instance: &Instance) -> Result<PathBuf> {
             destination.join("instance"),
             rustix::fs::RenameFlags::NOREPLACE,
         ) {
-            network::restore(&removed).context("firewall recovery required")?;
+            network::restore(paths, instance, &removed).context("firewall recovery required")?;
             return Err(error.into());
         }
         Ok(())

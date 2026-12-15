@@ -97,6 +97,11 @@ for line in sys.stdin:
     if line.strip()=="exit":break
     src,dst,port=line.strip().split()
     try:
+        if not pc and port=="mac":
+            assert src in ("02:42:ac:11:00:08","02:42:ac:11:00:09") and dst=="pod"
+            ip("link","set",dev,"address",src)
+            print("ok",flush=True)
+            continue
         if port=="udp":
             with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
                 sock.settimeout(.35)
@@ -293,10 +298,17 @@ def exercise(tool,manager,connect,outgoing,uid,release=None):
                 quoted=script.replace("'","'\\''")
                 remote=["/usr/bin/bash","--norc","--noprofile","-c",
                     f"exec bash -c '{quoted}' bootstrap maintenance '{user}' {digests} "+" ".join(args)]
+            child_env=dict(ENV,HOME=base,USER=user)
+            if args[0]!="refresh-outbound":
+                child_env["SSH_CONNECTION"]=f"{source} 50215 {HOST} 22"
             result=subprocess.run(remote,input=payload,preexec_fn=isolate,
-                env=dict(ENV,HOME=base,USER=user,SSH_CONNECTION=f"{source} 50215 {HOST} 22"),
+                env=child_env,
                 capture_output=True,timeout=20)
             if fail:
+                if fail == "CAVE2_ERROR|home":
+                    assert release and upload and result.returncode==1
+                    assert result.stdout.strip()==b"CAVE2_ERROR|home"
+                    return
                 assert result.returncode and fail.encode() in result.stderr,(args[0],fail,result.returncode)
                 return
             if result.returncode:
@@ -331,6 +343,8 @@ def exercise(tool,manager,connect,outgoing,uid,release=None):
         assert original==after.read_bytes()
         if uid:
             assert first["fw"]=="owner"
+            outbound("enable-outbound-auto","a"*64,fail="network permission denied")
+            call("refresh-outbound","demo","--fingerprint",pin,fail="network permission denied")
             outbound("allow-outbound","a"*64,fail="network permission denied")
             network("allow-gateway",fail="network permission denied")
             assert original==after.read_bytes()
@@ -374,6 +388,174 @@ def exercise(tool,manager,connect,outgoing,uid,release=None):
         assert after.read_bytes()==original
         (root/"etc/hosts").write_text("93.184.216.34 chatgpt.com auth.openai.com\n")
         print("fixture=egress_scope_dns_tcp_udp_https_refresh_rollback_and_probe_lease",flush=True)
+        # Use a real binary and receipt inside the synthetic root directory.
+        # Only the service manager is simulated. No timer is installed on the host.
+        system=root/"etc/systemd/system"
+        system.mkdir(parents=True,exist_ok=True)
+        installed=home/".local/bin/cavectl"
+        installed.parent.mkdir(mode=0o700,exist_ok=True)
+        shutil.copyfile(tool,installed)
+        installed.chmod(0o755)
+        receipt=home/".local/share/caveman/installer/cavectl.sha256"
+        receipt.parent.mkdir(mode=0o700,exist_ok=True)
+        receipt.write_text(hashlib.sha256(tool.read_bytes()).hexdigest()+"\n")
+        receipt.chmod(0o600)
+        permission=home/".local/share/caveman/instances/demo/outbound-auto.json"
+        def tick(fail=None,identity=pin):
+            return call("refresh-outbound","demo","--fingerprint",identity,fail=fail)
+        def enable(fail=None):
+            return outbound("enable-outbound-auto",network()["outbound"]["review"],fail=fail,upload=True)
+        assert not list(system.glob("caveman-egress-*"))
+        assert tick()["changed"]==0
+        assert network()["outbound"]["auto"]=="off"
+        outbound("enable-outbound-auto","b"*64,fail="plan changed")
+        call("network","demo",pin,HOST,"18787","10100",PC,"enable-outbound-auto",
+             network()["outbound"]["review"],source=OTHER,fail="network permission denied")
+        for flag, error in [("timer-failed","activation failed"),("foreign-timer","registration conflict")]:
+            (flags/flag).touch()
+            enable(fail=error)
+            (flags/flag).unlink()
+            assert not permission.exists() and not list(system.glob("caveman-egress-*"))
+            assert after.read_bytes()==original
+            outgoing(443,False,CONTAINER,"93.184.216.34")
+        receipt.write_text("0"*64)
+        enable(fail="auto tool unavailable")
+        assert not permission.exists() and after.read_bytes()==original
+        receipt.write_text(hashlib.sha256(tool.read_bytes()).hexdigest()+"\n")
+        installed.parent.chmod(0o777)
+        # The packaged launcher rejects an unsafe root home before running cavectl.
+        outbound("enable-outbound-auto",network()["outbound"]["review"],fail="auto tool unavailable")
+        if release:
+            enable(fail="CAVE2_ERROR|home")
+        assert not permission.exists() and after.read_bytes()==original
+        # Existing installer permits root:root 0775 only below /root (0700).
+        installed.parent.chmod(0o775)
+        first_auto=enable()
+        assert first_auto["changed"]==3 and first_auto["outbound"]["auto"]=="on"
+        assert permission.is_file() and permission.stat().st_mode&0o077==0
+        timer,=system.glob("caveman-egress-*.timer")
+        worker=timer.with_suffix(".service")
+        assert "OnUnitInactiveSec=5min" in timer.read_text()
+        assert f"ExecStart=/root/.local/bin/cavectl refresh-outbound demo --fingerprint {pin}\n" in worker.read_text()
+        assert not any(text in worker.read_text() for text in ("SSH_CONNECTION","--image","shell","password","admin-key"))
+        if os.environ.get("CAVEMAN_VERIFY_UNIT_FILES")=="1":
+            # systemctl --root checks only this disposable filesystem. Never
+            # enable or start an actual service on the host running this test.
+            assert root.resolve()==root and (root/"test-fixture").is_file()
+            for target in ["sysinit","basic","timers","shutdown","network-online"]:
+                (system/(target+".target")).write_text("[Unit]\nDescription=Test target\n")
+            cmd("systemd-analyze","--root="+str(root),"--generators=no","--man=no",
+                "--recursive-errors=no","verify",worker.name,timer.name)
+            offline=["systemctl","--root="+str(root),"--no-reload"]
+            cmd(*offline,"enable",timer.name)
+            assert cmd(*offline,"is-enabled",timer.name).strip()=="enabled"
+            assert (system/"timers.target.wants"/timer.name).is_symlink()
+            cmd(*offline,"disable",timer.name)
+            assert not (system/"timers.target.wants"/timer.name).is_symlink()
+            print("fixture=systemd_verified_offline_timer_enable_disable_ok",flush=True)
+        stable_since=after.stat().st_mtime_ns
+        assert tick()["changed"]==0
+        assert after.stat().st_mtime_ns==stable_since
+        outgoing("udp",True,CONTAINER,PC)
+        outgoing(443,True,CONTAINER,"93.184.216.34")
+        connect(18787,False)
+        connect(10100,False)
+        proof=permission.read_bytes()
+        static=after.read_bytes()
+        tick("identity changed","a"*64)
+        with fixture.directory_lock(home/".local/share/caveman/instances"):
+            # A timer racing an upgrade/deletion exits immediately.
+            detached()
+            tick_process=subprocess.run(["/usr/bin/cavectl","refresh-outbound","demo","--fingerprint",pin],
+                env=dict(ENV,HOME=base,USER=user),preexec_fn=isolate,capture_output=True,timeout=3)
+            assert tick_process.returncode==0 and permission.read_bytes()==proof
+        with (flags/"timer-off").open("w"):
+            assert network()["outbound"]["auto"]=="paused"
+            assert tick()["changed"]==0
+        (flags/"timer-off").unlink()
+        (flags/"timer-dropin").touch()
+        tick("registration conflict")
+        assert network()["outbound"]["auto"]=="conflict"
+        (flags/"timer-dropin").unlink()
+        original_worker=worker.read_bytes()
+        worker.write_bytes(original_worker+b"# external edit\n")
+        tick("registration conflict")
+        assert network()["outbound"]["auto"]=="conflict"
+        assert worker.read_bytes()==original_worker+b"# external edit\n"
+        worker.write_bytes(original_worker)
+        # Even a new DNS server trusted by the Linux host needs explicit review.
+        (root/"etc/resolv.conf").write_text("nameserver 192.168.70.154\n")
+        (flags/"new-resolver").touch()
+        assert network()["outbound"]["auto"]=="review"
+        tick("scope needs review")
+        outgoing("udp",False,CONTAINER,OTHER)
+        (flags/"new-resolver").unlink()
+        (root/"etc/resolv.conf").write_text("nameserver 192.168.70.153\n")
+        (root/"etc/hosts").write_text("127.0.0.1 chatgpt.com auth.openai.com\n")
+        tick("resolve")
+        (root/"etc/hosts").write_text("93.184.216.35 chatgpt.com auth.openai.com\n")
+        for flag,error in [("unhealthy","curl failed"),("bad-nat","mapping changed"),
+                           ("wrong-image","mapping changed"),("foreign","unrelated"),
+                           ("block-after","HTTPS failed")]:
+            (flags/flag).touch()
+            tick(error)
+            (flags/flag).unlink()
+            assert after.read_bytes()==static and permission.read_bytes()==proof
+        outgoing(443,True,CONTAINER,"93.184.216.34")
+        outgoing(443,False,CONTAINER,"93.184.216.35")
+        # Removing the reviewed rules by hand must never cause re-enrollment.
+        after.write_bytes(original)
+        tick("scope needs review")
+        assert after.read_bytes()==original
+        after.write_bytes(static)
+        assert tick()["changed"]==2
+        assert tick()["changed"]==0
+        assert permission.read_bytes()!=proof
+        assert not network()["outbound"]["stale"]
+        outgoing(443,False,CONTAINER,"93.184.216.34")
+        outgoing(443,True,CONTAINER,"93.184.216.35")
+        outgoing(8443,False,CONTAINER,"93.184.216.35")
+        outgoing(443,False,"10.88.20.9","93.184.216.35")
+        # Recreate only the private test Pod's address translation and interface.
+        def mapping(new_ip):
+            detached()
+            nat="flush chain inet netavark forward_port\n"
+            for public,private in [(18787,INNER_API),(10100,INNER_UI),(19990,INNER_API)]:
+                nat+=f"add rule inet netavark forward_port ip daddr {HOST} tcp dport {public} dnat ip to {new_ip}:{private}\n"
+            cmd("nft","-f","-",stdin=nat)
+        (flags/"new-lease").touch()
+        (flags/"new-mac").touch()
+        mapping("10.88.20.9")
+        outgoing("mac",True,"02:42:ac:11:00:09","pod")
+        assert tick()["changed"]==6
+        outgoing(443,True,"10.88.20.9","93.184.216.35")
+        outgoing(443,False,CONTAINER,"93.184.216.35")
+        outgoing("mac",True,"02:42:ac:11:00:08","pod")
+        outgoing(443,False,"10.88.20.9","93.184.216.35")
+        (flags/"new-lease").unlink()
+        (flags/"new-mac").unlink()
+        mapping(CONTAINER)
+        call("restart","demo")
+        assert not network()["outbound"]["stale"]
+        outgoing(443,True,CONTAINER,"93.184.216.35")
+        before_off=after.read_bytes()
+        (flags/"fail-reload").touch()
+        outbound("disable-outbound-auto",network()["outbound"]["review"],fail="timer deactivation failed")
+        assert network()["outbound"]["auto"]=="on"
+        assert timer.is_file() and worker.is_file() and after.read_bytes()==before_off
+        disabled=outbound("disable-outbound-auto",network()["outbound"]["review"],upload=True)
+        assert disabled["outbound"]["auto"]=="off" and after.read_bytes()==before_off
+        assert not permission.exists() and not timer.exists() and not worker.exists()
+        assert tick()["changed"]==0
+        outgoing(443,True,CONTAINER,"93.184.216.35")
+        # Existing fixed permission can opt in without adding duplicate rules.
+        assert enable()["changed"]==0
+        outbound("revoke-outbound",network()["outbound"]["review"],upload=True)
+        assert not permission.exists() and not timer.exists() and not worker.exists()
+        assert tick()["changed"]==0 and after.read_bytes()==original
+        outgoing(443,False,CONTAINER,"93.184.216.35")
+        (root/"etc/hosts").write_text("93.184.216.34 chatgpt.com auth.openai.com\n")
+        print("fixture=auto_approval_failures_and_privacy_rollback_scope_lease_mac_dns_https_pause_revoke_ok",flush=True)
         assert first["gateway"]["blocked"] and first["admin"]["blocked"]
         network("allow-gateway",identity="0"*64,fail="identity changed")
         network("allow-gateway",public="18788",fail="identity changed")
@@ -451,7 +633,7 @@ def exercise(tool,manager,connect,outgoing,uid,release=None):
         connect(10100,False,OTHER)
         print("fixture=admin_opt_in_and_only_selected_pc_revoked",flush=True)
         assert network("allow-both")["changed"]==2
-        outbound("allow-outbound",network()["outbound"]["review"])
+        assert enable()["outbound"]["auto"]=="on"
         edited=after.read_bytes()
         after.write_bytes(edited.replace(f"--dport {INNER_API}".encode(),b"--dport 8090"))
         assert network()["fw"]=="conflict"
@@ -459,6 +641,7 @@ def exercise(tool,manager,connect,outgoing,uid,release=None):
         network("allow-gateway",fail="modified network rules")
         after.write_bytes(edited)
         call("delete","demo","--confirm","demo","--fingerprint",pin,upload=True)
+        assert not timer.exists() and not worker.exists() and not permission.exists()
         assert after.read_bytes()==original and after.stat().st_mode&0o777==0o640
         connect(18787,False)
         connect(10100,False)

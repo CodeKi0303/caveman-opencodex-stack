@@ -214,6 +214,8 @@ const OUT_ALLOW: i32 = 509;
 const OUT_REVOKE: i32 = 510;
 const OUT_BACK: i32 = 511;
 const OUT_RETRY: i32 = 512;
+const OUT_AUTO: i32 = 581;
+const OUT_AUTO_STOP: i32 = 582;
 const LIVE_ACTIVE: i32 = 513;
 const TO_NETWORK: i32 = 472;
 const NET_PATH: i32 = 473;
@@ -1174,7 +1176,7 @@ fn action(h: HWND, id: i32) -> Result<()> {
         PORT_FALLBACK | DELETE_IMAGE => {}
         QUICK_CONNECT | TO_NETWORK | NET_BACK | NET_CHECK_SERVICE | NET_CHECK_ADMIN | NET_RETRY
         | NET_ISSUE | NET_ALLOW | NET_REVOKE | NET_EGRESS | NET_LIVE | OUT_ALLOW | OUT_REVOKE
-        | OUT_BACK | OUT_RETRY => lan::handle(h, id)?,
+        | OUT_BACK | OUT_RETRY | OUT_AUTO | OUT_AUTO_STOP => lan::handle(h, id)?,
         LIVE_ACTIVE => live::active(h)?,
         UPDATE_ISSUER | ISSUE | ISSUE_PAGE | PODS | REMOTE | SSH_CONNECT | RESUME_SETUP
         | PREP_INSTALL | RECHECK | EDIT_TARGET | REFRESH_PODS | REFRESH_NEW | TO_ISSUE
