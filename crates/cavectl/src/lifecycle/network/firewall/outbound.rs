@@ -1,19 +1,28 @@
 //! Egress is distinct from a PC's inbound permission. Only verified Podman
-//! traffic, existing resolvers and the current ChatGPT IPv4 addresses can match.
+//! traffic, existing resolvers and pinned provider hosts' public IPv4s can match.
 use super::*;
 use std::collections::BTreeSet;
 
-const DOMAIN: &str = "chatgpt.com";
+fn domains(pod: &Instance) -> &'static [&'static str] {
+    // Only the server-auth Pod exchanges its own OAuth authorization.
+    if pod.auth == "server" {
+        &["chatgpt.com", "auth.openai.com"]
+    } else {
+        &["chatgpt.com"]
+    }
+}
 const PROBE: &str = r#"
+const hosts = __DOMAINS__;
 const timeout = setTimeout(() => { console.log("dns"); process.exit(0); }, 4500);
 try {
   const {lookup} = await import("node:dns/promises");
-  await lookup("chatgpt.com", {family:4});
+  await Promise.all(hosts.map(host => lookup(host, {family:4})));
 } catch { console.log("dns"); process.exit(0); }
 clearTimeout(timeout);
 const stop = setTimeout(() => { console.log("https"); process.exit(0); }, 6500);
 try {
-  const r=await fetch("https://chatgpt.com/",{method:"HEAD",redirect:"manual",signal:AbortSignal.timeout(5500)});
+  const [r]=await Promise.all(hosts.map(host => fetch("https://"+host+"/",
+    {method:"HEAD",redirect:"manual",credentials:"omit",signal:AbortSignal.timeout(5500)})));
   console.log("tls " + r.status);
 } catch { console.log("https"); }
 clearTimeout(stop);
@@ -38,12 +47,13 @@ impl Probe {
     }
 }
 fn probe(pod: &Instance) -> Probe {
+    let script = PROBE.replace("__DOMAINS__", &json!(domains(pod)).to_string());
     let s = checked(tool("podman").args([
         "exec",
         &format!("caveman-{}", pod.name),
         "/app/node_modules/.bin/bun",
         "-e",
-        PROBE,
+        &script,
     ]))
     .unwrap_or_default();
     match s.as_str() {
@@ -209,8 +219,9 @@ impl Plan {
         format!(
             "{:x}",
             Sha256::digest(format!(
-                "{}\n{}\n--\n{}",
+                "{}\n{}\n{}\n--\n{}",
                 prefix(pod),
+                domains(pod).join(","),
                 self.existing.join("\n"),
                 self.rules.join("\n")
             ))
@@ -263,17 +274,10 @@ fn endpoints(p: &Instance, route: &Route, include_dns: bool) -> Result<Plan> {
     }
     // Resolve on the trusted host, never take HTTPS destinations from the
     // caller, the container, a redirect, or an unvalidated DNS result.
-    let rows = checked(system_tool("timeout").args(["7", "/usr/bin/getent", "ahostsv4", DOMAIN]))
-        .context("resolve")?;
-    let addresses = rows
-        .lines()
-        .filter_map(|l| l.split_ascii_whitespace().next())
-        .map(|w| w.parse::<Ipv4Addr>())
-        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
-    ensure!(
-        (1..=16).contains(&addresses.len()) && addresses.iter().copied().all(global),
-        "resolve"
-    );
+    let addresses = resolve_domains(p, |domain| {
+        checked(system_tool("timeout").args(["7", "/usr/bin/getent", "ahostsv4", domain]))
+    })
+    .context("resolve")?;
     for &addr in &addresses {
         let out = via(addr, Some(p.bind)).context("mapping")?;
         rules.insert(rule(p, &src, &out, addr, "tcp", 443)?);
@@ -286,6 +290,28 @@ fn endpoints(p: &Instance, route: &Route, include_dns: bool) -> Result<Plan> {
         rules: rules.into_iter().collect(),
         ..Plan::default()
     })
+}
+
+fn resolve_domains(
+    p: &Instance,
+    mut lookup: impl FnMut(&str) -> Result<String>,
+) -> Result<BTreeSet<Ipv4Addr>> {
+    let mut addresses = BTreeSet::new();
+    for domain in domains(p) {
+        let rows = lookup(domain)?;
+        let ips = rows
+            .lines()
+            .filter_map(|l| l.split_ascii_whitespace().next())
+            .map(|w| w.parse::<Ipv4Addr>())
+            .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+        ensure!(
+            !ips.is_empty() && ips.iter().copied().all(global),
+            "resolve"
+        );
+        addresses.extend(ips);
+        ensure!(addresses.len() <= 16, "resolve");
+    }
+    Ok(addresses)
 }
 
 fn resolve_plan(
@@ -410,7 +436,7 @@ pub(in crate::lifecycle::network) fn check(
         _ => None,
     };
     Ok(
-        json!({"state":outcome.code(),"http":status,"policy":plan.status,
+        json!({"state":outcome.code(),"http":status,"policy":plan.status,"oauth":p.auth=="server",
         "ip":plan.src,"dns":plan.dns,"https":plan.https,"review":plan.digest(p),
         "owned":plan.existing.len(),"stale":plan.stale,"can_apply":plan.can_apply}),
     )
@@ -431,6 +457,31 @@ mod tests {
             auth: "forward".into(),
             fingerprint_sha256: "f".repeat(64),
         }
+    }
+    #[test]
+    fn oauth_egress_is_server_only_and_reviewed_as_one_bounded_set() {
+        let mut p = test_pod();
+        assert_eq!(domains(&p), ["chatgpt.com"]);
+        let prior = Plan::default().digest(&p);
+        p.auth = "server".into();
+        assert_ne!(prior, Plan::default().digest(&p));
+        assert_eq!(domains(&p), ["chatgpt.com", "auth.openai.com"]);
+        let lookup = |extra: &str| {
+            resolve_domains(&p, |host| {
+                Ok(if host == "chatgpt.com" {
+                    "1.1.1.1 STREAM chatgpt.com\n1.1.1.1 DGRAM".to_owned()
+                } else {
+                    extra.to_owned()
+                })
+            })
+        };
+        assert_eq!(lookup("1.1.1.1").unwrap().len(), 1);
+        assert_eq!(lookup("8.8.8.8").unwrap().len(), 2);
+        for invalid in ["", "127.0.0.1", "8.8.8.8\n10.11.12.13", "not-an-ip"] {
+            assert!(lookup(invalid).is_err());
+        }
+        let too_many: String = (1..=16).map(|n| format!("8.8.8.{n}\n")).collect();
+        assert!(lookup(&too_many).is_err());
     }
     #[test]
     fn deny_unsafe_egress_and_ambiguous_rules() {

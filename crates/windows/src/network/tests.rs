@@ -228,12 +228,20 @@ fn outbound_requires_confirmed_root_and_an_exact_review() {
     let doc = json!({"state":"dns","http":null,"policy":"ready","ip":"10.88.0.21","dns":["192.168.1.1"],
       "https":["1.1.1.1"],"stale":false,"can_apply":true,"owned":0,"review":"c".repeat(64)});
     let proposal = Outbound::parse(&doc, true).unwrap();
+    assert_eq!(proposal.domains(), "chatgpt.com");
+    let mut pool = doc.clone();
+    pool["oauth"] = json!(true);
+    assert_eq!(
+        Outbound::parse(&pool, true).unwrap().domains(),
+        "chatgpt.com, auth.openai.com"
+    );
     assert!(proposal.can_apply && !proposal.reachable());
     assert!(Outbound::parse(&doc, false).is_err());
     for (field, value) in [
         ("https", json!(["10.88.0.1"])),
         ("ip", Value::Null),
         ("review", json!("bad")),
+        ("oauth", json!("yes")),
         ("dns", json!(["127.0.0.1"])),
         ("https", json!([])),
         ("owned", json!(99999)),

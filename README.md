@@ -71,7 +71,9 @@ cavectl status lab
 cavectl login lab
 ```
 
-원격 브라우저에서 OAuth 인증을 마치면 두 번째 SSH 창에서 `cavectl login-callback lab`을 실행해 콜백 URL을 표준 입력으로 전달합니다. 콜백과 암호는 메시지나 명령줄 인자에 남기지 마세요.
+Windows에서는 [제어창의 Codex OAuth 로그인](docs/CODEX-POOL-OAUTH.ko.md)으로 풀에 계정을 추가하거나 Pod 기본 계정에 로그인할 수 있습니다. 제어창이 브라우저의 승인 결과를 자동으로 전달합니다.
+
+위의 CLI 명령으로 직접 기본 계정에 로그인할 때는 원격 브라우저에서 OAuth 인증을 마친 뒤 두 번째 SSH 창에서 `cavectl login-callback lab`을 실행해 콜백 URL을 표준 입력으로 전달합니다. 콜백과 암호는 메시지나 명령줄 인자에 남기지 마세요.
 
 ```bash
 cavectl login-status lab

@@ -1194,7 +1194,7 @@
         t('OpenAI 인증 위치', 'OpenAI authentication'),
         204,
         [
-          ['server', t('개인 Pod에서 Codex 로그인', 'Sign in on my Pod')],
+          ['server', t('개인 Pod의 OpenAI 계정 풀 사용', 'OpenAI account pool on my Pod')],
           ['device', t('각 기기의 앱 인증 전달', 'Forward app credentials')],
         ],
         flag(204) ? 'device' : 'server',
@@ -1331,20 +1331,36 @@
   }
   function podHome(m) {
     const d = pod(),
-      c = s.components || {},
-      signed = c.login === 'signed',
-      recognized = c.account === 'recognized';
-    const login = signed
-      ? t('로그인됨', 'Signed in')
-      : c.login === 'missing'
-        ? t('로그인 필요', 'Sign in')
-        : t('상태 확인 필요', 'Check status');
+      c = s.components || {};
+    const signed = c.mode === 'pool' && c.roster === true && c.eligible > 0;
+    if (s.upgrade) {
+      append(
+        m,
+        head(t('내 서버 · ', 'My server · ') + username(), t('Pod 구성 및 업데이트', 'Pod & updates')),
+        box(
+          d?.forward
+            ? t('Linux 도구 갱신이 필요합니다', 'Update the Linux tool')
+            : t('Codex OAuth를 사용하려면 도구 갱신이 필요합니다', 'Update the Linux tool for Codex OAuth'),
+          t(
+            '이 SSH 계정의 cavectl만 갱신합니다. Pod는 계속 실행되며 기존 기기와 로그인은 유지됩니다.',
+            'Update only cavectl for this SSH account. Running Pods, devices and logins stay in place.',
+          ),
+          'attention',
+        ),
+        div(
+          'two',
+          act(t('Pod 목록', 'My Pods'), 541, 'flat'),
+          act(t('도구 갱신…', 'Update tool…'), 540, 'main'),
+        ),
+      );
+      return;
+    }
     append(
       m,
       head(
         t('내 서버 · ', 'My server · ') + username(),
         t('Pod 구성 및 업데이트', 'Pod & updates'),
-        btn(t('업데이트 확인', 'Check updates'), () => show('versions'), 'main', !d?.active || s.upgrade),
+        btn(t('업데이트 확인', 'Check updates'), () => show('versions'), signed ? 'main' : '', !d?.active),
       ),
       div(
         'panel',
@@ -1352,26 +1368,43 @@
           'svline',
           pair(
             'OpenAI · openai',
-            d?.forward
-              ? t('기기별 로그인 사용 중', 'Per-device login')
-              : t('Pod의 Codex OAuth · ', 'Pod Codex OAuth · ') + login,
+            d?.forward ? t('기기별 로그인 사용 중', 'Per-device login') : poolLabel(c),
           ),
           d?.forward
             ? hint(t('기기 인증 전달', 'Credential forwarding'))
-            : btn(
-                signed ? t('로그인 상태', 'Login status') : t('Codex 로그인', 'Codex login'),
-                () => show('login'),
-                signed ? 'flat' : 'main',
-                disabled(534),
-              ),
+            : c.openai === undefined && d?.active
+              ? act(t('구성 확인', 'Check status'), 533, 'main')
+              : btn(
+                  t('Codex OAuth 로그인', 'Codex OAuth login'),
+                  () => show('login'),
+                  signed ? '' : 'main',
+                  disabled(534),
+                ),
         ),
-        signed
-          ? row(
-              t('OpenCodex 계정', 'OpenCodex account'),
-              recognized ? t('계정 인식됨', 'Recognized') : t('계정 확인 필요', 'Unverified'),
-              btn(t('Pod 요청 검사', 'Test Pod'), () => show('pod-check'), 'link', disabled(539)),
+        d?.forward
+          ? hint(
+              t(
+                '이 연결은 기기의 인증을 전달합니다. 풀을 사용하려면 서버 인증으로 준비한 개인 Pod를 선택하세요.',
+                'This Pod forwards device credentials. Choose a server-auth Pod to use the pool.',
+              ),
             )
-          : null,
+          : row(
+              t('계정 상태', 'Account status'),
+              c.roster === true
+                ? t('추가 계정 ', 'Additional accounts ') +
+                    count(c.poolTotal) +
+                    t('개', '') +
+                    '  ·  ' +
+                    (c.login === 'signed'
+                      ? t('기본 계정 로그인됨', 'Main signed in')
+                      : c.login === 'missing'
+                        ? t('기본 계정 미로그인', 'Main signed out')
+                        : t('기본 계정 미확인', 'Main status unknown'))
+                : t('구성 확인으로 계정 목록을 확인하세요.', 'Check status to load the account list.'),
+              signed
+                ? btn(t('Pod 요청 검사', 'Test Pod'), () => show('pod-check'), 'link', disabled(539))
+                : null,
+            ),
       ),
       div('svline', main(t('함께 설치한 구성요소', 'Installed components')), tag(d?.status || '')),
       bundle(c),
@@ -1385,13 +1418,7 @@
         ),
       ),
     );
-    if (s.upgrade)
-      append(
-        m,
-        box(t('Linux 도구 갱신 필요', 'Linux tool update needed'), field(532), 'attention'),
-        buttons(act(t('도구 갱신…', 'Update tool…'), 540, 'main')),
-      );
-    else if (!d?.active)
+    if (!d?.active)
       append(
         m,
         box(
@@ -1415,7 +1442,9 @@
         'two',
         act(t('Pod 목록', 'My Pods'), 541, 'flat'),
         inline(
-          act(t('구성 확인', 'Check status'), 533, 'flat'),
+          c.openai === undefined && d?.active && !d?.forward
+            ? null
+            : act(t('구성 확인', 'Check status'), 533, 'flat'),
           !signed
             ? btn(t('Pod 요청 검사', 'Test Pod'), () => show('pod-check'), 'link', disabled(539))
             : null,
@@ -1466,65 +1495,194 @@
       buttons(act(t('업데이트 및 복구 검토', 'Review update and recovery'), 536, 'main')),
     );
   }
+  function poolLabel(c) {
+    if (c.mode !== 'pool')
+      return c.mode === 'direct'
+        ? t('직접 연결 모드', 'Direct mode')
+        : t('모드 확인 필요', 'Check account mode');
+    if (c.roster !== true) return t('풀 모드 · 계정 목록 미확인', 'Pool mode · roster unavailable');
+    if (c.eligible === 0)
+      return !c.poolTotal && c.login === 'missing'
+        ? t('풀 모드 · 로그인 필요', 'Pool mode · sign in')
+        : t('풀 모드 · 계정 확인 필요', 'Pool mode · check accounts');
+    return t('풀 모드 · 사용 대상 ', 'Pool mode · eligible ') + count(c.eligible) + t('개', '');
+  }
   function login(m) {
-    const c = s.components || {},
-      signed = c.login === 'signed';
+    const c = s.components || {};
+    const active = !!pod()?.active && !s.upgrade && !pod()?.forward;
+    const signed = c.login === 'signed';
+    const allow = active && c.mode === 'pool' && c.openai === true;
     append(
       m,
       head(
         username(),
-        t('Pod의 Codex 로그인', 'Sign in on this Pod'),
+        t('Codex OAuth 로그인', 'Codex OAuth login'),
         back(() => show('')),
       ),
-      separator(),
-      row(t('로그인 위치', 'Sign-in location'), t('이 Pod 전용 저장소', 'Pod storage'), pod()?.name || '—'),
-      row(t('공급자', 'Provider'), t('Codex 내장 공급자', 'Built-in provider'), 'OpenAI · openai'),
       row(
-        t('로그인 방식', 'Sign-in method'),
-        t('ChatGPT 계정으로 로그인', 'Sign in with ChatGPT'),
-        'OAuth',
+        'OpenAI · openai',
+        poolLabel(c),
+        act(t('구성 확인', 'Check status'), 533, 'link', () => ({}), 'login'),
+      ),
+      row(
+        t('추가 계정', 'Additional accounts'),
+        t('원본 OpenCodex 계정 풀에 저장', 'Stored in the OpenCodex pool'),
+        c.roster === true
+          ? count(c.poolReady) + ' / ' + count(c.poolTotal) + t('개 사용 대상', ' eligible')
+          : '—',
+      ),
+      row(
+        t('Pod 기본 계정', 'Pod main account'),
+        'Codex CLI',
+        signed
+          ? status(t('로그인됨', 'Signed in'))
+          : hint(c.login === 'missing' ? t('로그인 안 됨', 'Not signed in') : t('상태 미확인', 'Unknown')),
       ),
     );
-    if (signed)
-      append(
-        m,
-        row('Pod Codex', '', status(t('로그인됨', 'Signed in'))),
-        row(
-          'OpenCodex',
-          '',
-          status(
-            c.account === 'recognized'
-              ? t('계정 인식됨', 'Account recognized')
-              : t('확인 필요', 'Check account'),
-            c.account === 'recognized',
+    if (!allow) {
+      if (active && c.openai === true && c.mode === 'direct') {
+        append(
+          m,
+          box(
+            t('현재 직접 연결 모드입니다', 'Currently in direct mode'),
+            t(
+              'OpenAI 계정 풀 사용을 먼저 켜세요. 변경 전에 영향을 확인합니다.',
+              'Review the change before switching OpenAI to pool mode.',
+            ),
           ),
-        ),
-        buttons(
-          act(t('로그아웃 검토', 'Sign out…'), 535, 'danger'),
-          act(t('상태 다시 확인', 'Refresh status'), 533, ''),
-          btn(t('Pod 요청 검사', 'Test Pod'), () => show('pod-check'), 'main', disabled(539)),
-        ),
-      );
-    else {
-      const personal = check(t('내 기기만 사용하는 개인 Pod입니다.', 'This is my private Pod.'), 900);
-      const begin = act(t('Pod에서 로그인 시작', 'Start login'), 534, 'main', () => ({}), 'approval', true);
-      personal
-        .querySelector('input')
-        .addEventListener('change', (e) => (begin.disabled = !e.target.checked || disabled(534)));
-      append(
-        m,
-        box(
-          t('이 Pod에 연결된 기기가 사용할 수 있습니다', 'Registered devices may use this account'),
-          t(
-            '나만 사용하는 Pod에서 시작하세요. 브라우저에서는 본인이 요청한 로그인만 승인하세요.',
-            'Sign in only on a personal Pod and approve your own request.',
+          buttons(act(t('풀 모드로 전환…', 'Enable pool mode…'), 579, 'main', () => ({}), 'login')),
+        );
+      } else
+        append(
+          m,
+          box(
+            t('로그인 전 확인', 'Before signing in'),
+            t(
+              '서버 인증을 사용하는 개인 Pod에서 도구와 openai 구성을 확인하세요.',
+              'Check the tool and openai configuration on your private server-auth Pod.',
+            ),
+            'attention',
           ),
-          'attention',
-        ),
-        personal,
-        buttons(act(t('콜백 방식', 'Callback method'), 236, 'flat'), begin),
-      );
+        );
+      return;
     }
+    const owner = check(t('내 기기만 사용하는 개인 Pod입니다.', 'Only my devices use this Pod.'), 900);
+    const add = act(
+      t('브라우저로 풀에 계정 추가', 'Add pool account in browser'),
+      534,
+      'main',
+      () => ({}),
+      'login',
+      true,
+    );
+    const primary = act(
+      t('Pod 기본 계정 OAuth 로그인', 'Sign in to Pod Codex'),
+      577,
+      '',
+      () => ({}),
+      'login',
+      true,
+    );
+    const device = act(t('기기 코드 로그인', 'Use device code'), 578, '', () => ({}), 'approval', true);
+    owner.querySelector('input').addEventListener('change', (e) => {
+      add.disabled = !e.target.checked || disabled(534);
+      primary.disabled = !e.target.checked || disabled(577) || c.login !== 'missing';
+      device.disabled = !e.target.checked || disabled(578) || c.login !== 'missing';
+    });
+    append(
+      m,
+      box(
+        t('기본 브라우저에서 승인하세요', 'Approve in your browser'),
+        t(
+          '기기 코드 없이 로그인합니다. 풀에 계정을 추가해도 Pod의 기본 로그인과 기존 계정은 유지됩니다.',
+          'No device code. Adding an account preserves existing accounts and the CLI login.',
+        ),
+      ),
+      owner,
+      buttons(!signed && c.login === 'missing' ? primary : null, add),
+      hint(
+        t(
+          '승인 결과는 이 PC에서 자동으로 전달됩니다. URL이나 코드를 복사할 필요가 없습니다.',
+          'The app handles the callback. No URL or code to paste.',
+        ),
+      ),
+      section(
+        t('기타 로그인 방법과 기본 계정 관리', 'Other methods and main account'),
+        div(
+          '',
+          signed
+            ? row(
+                'Codex CLI',
+                t('로그아웃해도 풀에 추가한 계정은 유지됩니다.', 'Additional accounts stay in the pool.'),
+                act(t('기본 계정 로그아웃…', 'Sign out main…'), 535, 'danger'),
+              )
+            : div(
+                '',
+                hint(
+                  t(
+                    '기기 코드가 허용된 경우에만 선택하세요. 일반적인 풀 로그인에는 필요하지 않습니다.',
+                    'Use device codes only when available. Pool OAuth does not need one.',
+                  ),
+                ),
+                buttons(device),
+              ),
+          buttons(act(t('기존 브라우저 콜백 방식', 'Manual callback'), 236, 'flat')),
+        ),
+      ),
+      div(
+        'two',
+        act(t('서버 연결 검사', 'Check connectivity'), 472, 'link'),
+        c.eligible > 0
+          ? btn(t('Pod 요청 검사', 'Test Pod'), () => show('pod-check'), 'link', disabled(539))
+          : null,
+      ),
+    );
+  }
+  function browserWait() {
+    const phase = s.oauth;
+    const heading =
+      phase === 1
+        ? t('로그인 준비 중', 'Preparing sign-in')
+        : phase === 2
+          ? t('브라우저 승인 대기', 'Waiting for browser approval')
+          : phase === 3
+            ? t('계정 등록 확인 중', 'Verifying account')
+            : t('취소 중', 'Cancelling');
+    const m = n('main', 'single');
+    append(
+      m,
+      head(username(), heading),
+      div('steps', ...[1, 2, 3].map((i) => n('span', phase >= i ? 'passed' : ''))),
+      box(
+        pending?.cmd === 577
+          ? t('Pod 기본 계정', 'Pod main account')
+          : t('OpenCodex 계정 풀', 'OpenCodex account pool'),
+        field(11),
+      ),
+      hint(
+        t(
+          '로그인에 쓰는 이 PC의 포트는 1455입니다. 승인 후 자동으로 닫힙니다.',
+          'Local sign-in uses port 1455 only during authorization.',
+        ),
+      ),
+    );
+    if (phase === 1 || phase === 2) {
+      const stop = btn(t('로그인 취소', 'Cancel sign-in'), () => {
+        stop.disabled = true;
+        window.ipc.postMessage('cancel-oauth');
+      });
+      m.append(buttons(stop));
+    }
+    const stamp = div('foot busy', n('span', 'progress'), heading);
+    stamp.setAttribute('role', 'status');
+    root.replaceChildren(
+      div(
+        'window',
+        n('header', 'top', div('brand inline', n('span', 'monogram', 'C'), 'Caveman')),
+        m,
+        stamp,
+      ),
+    );
   }
   function approval(m) {
     append(
@@ -1772,7 +1930,7 @@
         ),
       ),
       section(
-        t('기기 코드가 제한된 경우 · 브라우저 콜백', 'Alternative sign-in · browser redirect'),
+        t('기본 계정 · 수동 리디렉션 전달', 'Main login · manual redirect'),
         div(
           '',
           hint(
@@ -2001,6 +2159,10 @@
     if (oldKey !== profileKey()) lastCheck = '';
     if (s.busy) {
       busy = true;
+      if (s.oauth) {
+        browserWait();
+        return;
+      }
       const footerArea = root.querySelector('.foot');
       if (footerArea) {
         footerArea.replaceWith(footer());
@@ -2028,7 +2190,7 @@
         )
           sub = current.fromSub;
         if (cmd === 513 && wasBusy && !s.failed) lastCheck = profileKey();
-        if (cmd === 534 && !wasBusy) sub = 'login';
+        if ([534, 577, 578, 579].includes(cmd) && !wasBusy) sub = 'login';
       }
       if (s.page === 16 && cmd === 324) sub = 'file';
       if (s.page !== 12) target = '';

@@ -9,6 +9,9 @@ pub(super) const SHARED_PAGE: i32 = 531;
 pub(super) const HUB_STATE: i32 = 532;
 pub(super) const SHOW_COMPONENTS: i32 = 533;
 pub(super) const HUB_LOGIN: i32 = 534;
+pub(super) const HUB_MAIN_LOGIN: i32 = 577;
+pub(super) const HUB_DEVICE: i32 = 578;
+pub(super) const HUB_POOL: i32 = 579;
 pub(super) const HUB_LOGOUT: i32 = 535;
 pub(super) const HUB_UPDATE: i32 = 536;
 pub(super) const HUB_SHARED: i32 = 537;
@@ -207,7 +210,7 @@ pub(super) fn prepare(h: HWND) {
     for id in [SHOW_COMPONENTS, HUB_TEST, HUB_SHARED, HUB_MODEL] {
         enable(h, id, ready)
     }
-    for id in [HUB_LOGIN, HUB_LOGOUT] {
+    for id in [HUB_LOGIN, HUB_MAIN_LOGIN, HUB_DEVICE, HUB_POOL, HUB_LOGOUT] {
         enable(h, id, ready && server)
     }
     enable(h, HUB_UPGRADE, upgrade);
@@ -235,8 +238,49 @@ pub(super) fn prepare(h: HWND) {
     set(h, HUB_STATE, state);
 }
 
-fn problem(code: &str) -> &'static str {
+pub(super) fn problem(code: &str) -> &'static str {
     match code {
+        "auth_mode" => t(
+            "서버 인증과 OpenAI 풀 모드를 먼저 확인하세요. 기기별 인증 전달 Pod는 자동으로 변경하지 않습니다.",
+            "Check server authentication and OpenAI pool mode. Forwarding Pods are not converted automatically.",
+        ),
+        "main_exists" => t(
+            "이미 Pod 기본 계정이 있습니다. 기존 계정을 유지하려면 풀에 계정을 추가하세요.",
+            "Main account already signed in. Add to the pool to keep this login.",
+        ),
+        "device_only" => t(
+            "OpenCodex 설정에서 기기 코드만 허용합니다. 브라우저 OAuth를 허용하는지 원본 설정을 확인하세요.",
+            "This OpenCodex server requires device codes. Check its sign-in policy.",
+        ),
+        "login_busy" => t(
+            "이미 진행 중인 OAuth 로그인이 있습니다. 기존 요청이 끝나거나 만료된 뒤 다시 시도하세요.",
+            "Another login is in progress. Finish it or wait for it to expire.",
+        ),
+        "login_url" | "login_start" => t(
+            "공식 Codex 로그인 세션을 시작하지 못했습니다. Pod의 로그인 도구와 로컬 포트를 확인하세요.",
+            "Could not start a verified Codex login. Check the Pod CLI and local port.",
+        ),
+        "duplicate" => t(
+            "이미 등록된 계정입니다. 원본 OpenCodex에서 기존 계정을 확인하세요.",
+            "This account already exists. Check it in OpenCodex.",
+        ),
+        "warmup" | "limited" => t(
+            "브라우저 승인 뒤 계정 사용 가능 여부를 확인하지 못했습니다. 사용 한도와 Pod 외부 연결을 확인하세요.",
+            "Account validation failed. Check usage limits and Pod connectivity.",
+        ),
+        "callback" | "exchange" => t(
+            "OAuth 승인을 완료하지 못했습니다. 브라우저 승인을 확인하고 ‘서버 연결 검사 → 외부 통신 확인’에서 auth.openai.com 연결을 확인하세요.",
+            "OAuth exchange failed. Check browser approval and auth.openai.com under Check connectivity → Review egress.",
+        ),
+        "expired" => t(
+            "로그인 시간이 만료되었습니다. 새 요청을 시작하세요.",
+            "Sign-in expired. Start a new request.",
+        ),
+        "cancelled" => t("OAuth 로그인을 취소했습니다.", "OAuth sign-in cancelled."),
+        "unconfirmed" => t(
+            "인증 결과를 확인할 수 없습니다. 다시 로그인하기 전에 구성 확인으로 계정 상태를 확인하세요.",
+            "Sign-in could not be confirmed. Check status before starting again.",
+        ),
         "provider" => t(
             "Pod의 Codex 공급자와 주소가 예상한 openai 설정과 다릅니다. 기존 설정은 변경하지 않았습니다.",
             "The Pod's Codex provider or address differs from openai. Existing settings were preserved.",
@@ -294,8 +338,8 @@ fn problem(code: &str) -> &'static str {
             "OpenCodex could not process this operation.",
         ),
         "account" => t(
-            "OpenAI 모델은 Pod 로그인과 원본 OpenCodex의 계정 인식이 필요합니다. 공유 모델에는 caveman-local/모델ID를 입력하세요.",
-            "Check Pod login and OpenCodex recognition. Shared models use caveman-local/model-id.",
+            "OpenAI 풀에 사용 가능한 계정이 필요합니다. 계정 상태를 확인하세요. 공유 모델은 caveman-local/모델ID로 입력합니다.",
+            "Check eligible OpenAI pool accounts. Shared models use caveman-local/model-id.",
         ),
         "answer" => t(
             "응답은 받았지만 Codex 완료 또는 정답을 확인하지 못했습니다.",
@@ -321,16 +365,49 @@ fn version(v: &Value) -> &str {
         })
         .unwrap_or("—")
 }
+// Project only aggregate, typed fields from the pinned Pod. No URI,
+// login challenge, raw reply or individual account identity goes to WebView2.
+pub(super) fn remember_components(v: &Value) -> Next {
+    let mut fields = serde_json::Map::new();
+    for k in ["opencodex", "codex", "caveman"] {
+        fields.insert(k.into(), serde_json::json!(version(&v[k])));
+    }
+    for (k, allowed) in [
+        ("login", &["signed", "missing", "unknown"][..]),
+        ("mode", &["pool", "direct", "unknown"][..]),
+        ("account", &["recognized", "unavailable", "unknown"][..]),
+        ("shared", &["configured", "disabled", "absent"][..]),
+    ] {
+        if v[k].as_str().is_some_and(|s| allowed.contains(&s)) {
+            fields.insert(k.into(), v[k].clone());
+        }
+    }
+    for k in ["roster", "openai"] {
+        if v[k].is_boolean() {
+            fields.insert(k.into(), v[k].clone());
+        }
+    }
+    for k in ["poolReady", "poolTotal", "eligible"] {
+        if v[k].as_u64().is_some_and(|n| n < 1_000_000) {
+            fields.insert(k.into(), v[k].clone());
+        }
+    }
+    let info = Value::Object(fields);
+    let text = describe(&info);
+    *VERSIONS.lock().unwrap() = Some(info);
+    Next::PodSummary(text)
+}
+
 fn describe(v: &Value) -> String {
     let login = match v["login"].as_str() {
         Some("signed") => t("로그인됨", "signed in"),
-        Some("missing") => t("로그인 필요", "signed out"),
+        Some("missing") => t("미로그인", "signed out"),
         _ => t("미확인", "unknown"),
     };
     let account = if v["mode"] == "direct" {
         t("기기별 인증", "per device")
-    } else if v["account"] == "recognized" {
-        t("계정 인식됨", "account recognized")
+    } else if v["mode"] == "pool" && v["eligible"].as_u64().unwrap_or_default() > 0 {
+        t("계정 풀 인식됨", "pool recognized")
     } else {
         t("계정 미확인", "account unverified")
     };
@@ -344,8 +421,13 @@ fn describe(v: &Value) -> String {
     } else {
         t("공급자 확인 필요", "check provider")
     };
+    let main = t("기본", "main");
+    let number = v["eligible"]
+        .as_u64()
+        .map(|x| x.to_string())
+        .unwrap_or_else(|| "—".to_owned());
     format!(
-        "OpenCodex {}    ·    Caveman {}    ·    Codex CLI {}\r\n{provider}    ·    {login}    ·    {account}    /    {} {local}",
+        "OpenCodex {}    ·    Caveman {}    ·    Codex CLI {}\r\n{provider}  ·  {main} {login}  ·  {account} {number}  /  {} {local}",
         version(&v["opencodex"]),
         version(&v["caveman"]),
         version(&v["codex"]),
@@ -465,9 +547,30 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
     let mut input = Zeroizing::new(String::new());
     let action = match id {
         SHOW_COMPONENTS => "components",
-        HUB_LOGIN | HUB_LOGOUT => {
+        HUB_LOGIN | HUB_MAIN_LOGIN => {
+            return oauth::begin(h, target, selected, id == HUB_MAIN_LOGIN);
+        }
+        HUB_POOL => {
+            ensure!(!selected.forward, "{}", problem("auth_mode"));
+            if !confirm(
+                h,
+                &format!(
+                    "{}  ·  {}\n\n{}",
+                    target.host,
+                    selected.name,
+                    t(
+                        "이 Pod의 OpenAI 공급자를 풀 모드로 전환할까요? 기존 로그인은 유지하며 계정 선택과 대화별 연결이 다시 계산됩니다. 이 Pod의 모든 기기에 영향을 줍니다.",
+                        "Switch this Pod to the OpenAI account pool? Existing logins stay in place. Account and thread routing will be recalculated for all its devices."
+                    )
+                ),
+            ) {
+                return Ok(());
+            }
+            "enable-pool"
+        }
+        HUB_DEVICE | HUB_LOGOUT => {
             ensure!(!selected.forward, "{}", problem("account"));
-            let message = if id == HUB_LOGIN {
+            let message = if id == HUB_DEVICE {
                 t(
                     "본인만 쓰는 Pod인가요? 이 Pod의 기기들이 계정을 사용할 수 있습니다.\n\n별도 창에서 Codex 로그인을 시작합니다. 본인이 요청한 코드만 공식 브라우저 화면에서 승인하세요.",
                     "Only use your private Pod. Its devices can use this account. Approve your own device request in the official browser page.",
@@ -484,7 +587,7 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
             ) {
                 return Ok(());
             }
-            if id == HUB_LOGIN { "login" } else { "logout" }
+            if id == HUB_DEVICE { "login" } else { "logout" }
         }
         HUB_TEST => {
             let model = text(h, HUB_MODEL).trim().to_owned();
@@ -563,23 +666,8 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
                 "{}",
                 problem(v["code"].as_str().unwrap_or_default())
             );
-            let next = if id == SHOW_COMPONENTS {
-                // Only expose the documented status fields from the pinned Pod.
-                let mut fields = serde_json::Map::new();
-                for k in ["opencodex", "codex", "caveman"] {
-                    fields.insert(k.to_owned(), serde_json::json!(version(&v[k])));
-                }
-                for k in ["login", "mode", "account", "shared", "openai"] {
-                    if v[k].is_boolean()
-                        || v[k].as_str().is_some_and(|s| {
-                            s.len() <= 20 && s.bytes().all(|b| b.is_ascii_alphabetic())
-                        })
-                    {
-                        fields.insert(k.to_owned(), v[k].clone());
-                    }
-                }
-                *VERSIONS.lock().unwrap() = Some(Value::Object(fields));
-                Next::PodSummary(describe(&v))
+            let next = if matches!(id, SHOW_COMPONENTS | HUB_POOL) {
+                remember_components(&v)
             } else if id == HUB_LOGOUT {
                 *VERSIONS.lock().unwrap() = None;
                 Next::PodSummary(
@@ -603,7 +691,8 @@ fn operation_message(id: i32, v: &Value) -> Result<String> {
     let message=match id{
         SHOW_COMPONENTS=>t("설치 버전과 계정 상태를 확인했습니다. 실제 모델 응답은 별도로 검사하세요.",
             "Versions and account status checked. Test a model separately.").to_owned(),
-        HUB_LOGIN=>t("승인을 마칠 때까지 로그인 창을 열어 두세요. 완료 후 ‘구성 확인’으로 계정 인식을 확인하세요.",
+        HUB_POOL=>t("OpenAI 계정 풀 모드를 확인했습니다.","OpenAI pool mode confirmed.").into(),
+        HUB_DEVICE=>t("승인을 마칠 때까지 로그인 창을 열어 두세요. 완료 후 ‘구성 확인’으로 계정 인식을 확인하세요.",
             "Keep the login window open until approved. Then check status.").into(),
         HUB_LOGOUT=>t("Pod의 Codex 로그인 해제를 완료했습니다.","Pod Codex signed out.").into(),
         HUB_TEST=>{

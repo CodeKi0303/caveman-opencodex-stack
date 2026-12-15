@@ -253,6 +253,7 @@ fn exercise_network(h: HWND, row: &crate::ssh::Pod) -> Result<()> {
     assert!(enabled(NET_LIVE));
     check_bounds(h, NETWORK_PAGE);
     result.outbound = crate::network::Outbound {
+        oauth: true,
         state: "dns".into(),
         policy: "ready".into(),
         can_apply: true,
@@ -268,6 +269,7 @@ fn exercise_network(h: HWND, row: &crate::ssh::Pod) -> Result<()> {
     assert!(enabled(OUT_ALLOW) && !enabled(OUT_REVOKE));
     assert!(text(h, OUT_DNS).contains("192.168.1.1"));
     assert!(text(h, OUT_HTTPS).contains("chatgpt.com") && text(h, OUT_HTTPS).contains("1.1.1.1"));
+    assert!(text(h, OUT_HTTPS).contains("auth.openai.com"));
     action(h, OUT_BACK)?;
     result.outbound.state = "tls".into();
     result.outbound.status = Some(200);

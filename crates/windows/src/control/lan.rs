@@ -492,7 +492,7 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
     }
     if id == TO_NETWORK {
         ensure!(
-            PAGE.load(Ordering::Relaxed) == PODS,
+            matches!(PAGE.load(Ordering::Relaxed), PODS | POD_HUB),
             "{}",
             t("서버 목록에서 선택하세요.", "Choose a Pod first.")
         );
@@ -591,6 +591,7 @@ fn outbound_question(r: &Report, action: Change) -> String {
         addresses(&m.dns)
     };
     let dst = addresses(&m.https);
+    let domains = m.domains();
     let replace = if m.stale {
         t(
             "이 앱이 이전에 등록한 외부 규칙을 교체합니다.\n",
@@ -599,8 +600,8 @@ fn outbound_question(r: &Report, action: Change) -> String {
     } else {
         ""
     };
-    t(&format!("‘{name}’에 다음 목적지로의 외부 통신을 허용할까요?\n\nPod    {source}  (IP 및 MAC 한정)\nDNS    UDP/TCP 53    {dns}\nchatgpt.com    TCP 443    {dst}\n\n{replace}UFW에 저장합니다. IP 기반 허용이므로 같은 IP를 쓰는 다른 서비스도 연결될 수 있습니다. 주소가 바뀌면 재검사하세요."),
-      &format!("Allow outbound access from {name}?\n\nPod    {source}  (IP and MAC)\nDNS    UDP/TCP 53    {dns}\nchatgpt.com    TCP 443    {dst}\n\n{replace}Saves UFW rules. Other services at these IPs may also be reachable. Recheck after address changes.")).to_owned()
+    t(&format!("‘{name}’에 다음 목적지로의 외부 통신을 허용할까요?\n\nPod    {source}  (IP 및 MAC 한정)\nDNS    UDP/TCP 53    {dns}\n{domains}    TCP 443    {dst}\n\n{replace}UFW에 저장합니다. IP 기반 허용이므로 같은 IP를 쓰는 다른 서비스도 연결될 수 있습니다. 주소가 바뀌면 재검사하세요."),
+      &format!("Allow outbound access from {name}?\n\nPod    {source}  (IP and MAC)\nDNS    UDP/TCP 53    {dns}\n{domains}    TCP 443    {dst}\n\n{replace}Saves UFW rules. Other services at these IPs may also be reachable. Recheck after address changes.")).to_owned()
 }
 
 pub(super) fn render_outbound(h: HWND) -> i32 {
@@ -638,7 +639,11 @@ pub(super) fn render_outbound(h: HWND) -> i32 {
     } else {
         addresses(&m.https)
     };
-    set(h, OUT_HTTPS, &format!("chatgpt.com     TCP 443\r\n{web}"));
+    set(
+        h,
+        OUT_HTTPS,
+        &format!("{}     TCP 443\r\n{web}", m.domains()),
+    );
     let note = match m.policy.as_str() {
         "ready" if m.stale => t(
             "Pod 또는 목적지 주소가 변경됐습니다. 새 규칙을 확인해 갱신하세요.",

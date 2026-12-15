@@ -90,6 +90,10 @@ fn source_is_local(uri: &str) -> bool {
 }
 fn queue(h: usize, msg: String) {
     let input = Zeroizing::new(msg);
+    if input.as_str() == "cancel-oauth" {
+        oauth::cancel(h);
+        return;
+    }
     if input.len() > 262144 || BUSY.load(Ordering::Relaxed) || PROCESSING.get() {
         return;
     }
@@ -348,7 +352,7 @@ fn snapshot(h: HWND) -> Value {
     };
     json!({
         "page":page,"ko":t("ko","en")=="ko","version":env!("CARGO_PKG_VERSION"),"busy":BUSY.load(Ordering::Relaxed),
-        "bundle":crate::image::TAG,
+        "bundle":crate::image::TAG,"oauth":oauth::phase(),
         "failed":FAILED.load(Ordering::Relaxed),"fields":props,"disabled":disabled,"checked":flags,"profile":profile,
         "profiles":combo(h,PROFILES),"aliases":combo(h,DEST),"targets":combo(h,PC_TARGET),
         "selected":selected,"pods":pods,"ssh":ssh,"group":group,"components":pod::components(),
@@ -461,12 +465,16 @@ fn permitted(page: i32, cmd: i32) -> bool {
                 cmd,
                 SHOW_COMPONENTS
                     | HUB_LOGIN
+                    | HUB_MAIN_LOGIN
+                    | HUB_DEVICE
+                    | HUB_POOL
                     | HUB_LOGOUT
                     | HUB_UPDATE
                     | HUB_SHARED
                     | HUB_TEST
                     | HUB_UPGRADE
                     | HUB_BACK
+                    | TO_NETWORK
                     | TO_ACCESS
             ),
             SHARED_PAGE => matches!(cmd, SHARED_TEST | SHARED_ADD | SHARED_BACK),
@@ -756,6 +764,50 @@ pub(super) fn integration(h: HWND) -> Result<()> {
     set(h, SHARED_KEY, "fixture-private-value");
     set(h, PASSWORD, "fixture-private-value");
     assert!(!snapshot(h).to_string().contains("fixture-private-value"));
+    // Exercise the browser OAuth screens on the real local WebView2 renderer.
+    // Use only synthetic state. No login IPC, SSH or user browser is started.
+    let mut demo = snapshot(h);
+    demo["page"] = json!(POD_HUB);
+    demo["disabled"] = json!([]);
+    demo["pods"] = json!([{"active":true,"name":"fixture","forward":false,"status":"OK"}]);
+    demo["selected"] = json!(0);
+    demo["components"] = json!({"mode":"pool","login":"missing","roster":true,"openai":true,
+        "eligible":1,"poolReady":1,"poolTotal":1});
+    assert_eq!(
+        js(&format!(
+            "window.caveman({demo});Array.from(document.querySelectorAll('button')).find(x=>x.textContent==='Codex OAuth 로그인').click();document.querySelector('h2').textContent"
+        ))?,
+        "Codex OAuth 로그인"
+    );
+    assert_eq!(
+        js("document.querySelector('button[data-action=\"534\"]').disabled")?,
+        true
+    );
+    assert_eq!(
+        js(
+            "document.querySelector('#f900').click(); document.querySelectorAll('button[data-action=\"534\"]:enabled,button[data-action=\"577\"]:enabled').length"
+        )?,
+        2
+    );
+    demo["busy"] = json!(true);
+    demo["oauth"] = json!(2);
+    assert_eq!(
+        js(&format!(
+            "window.caveman({demo});document.querySelector('h2').textContent"
+        ))?,
+        "브라우저 승인 대기"
+    );
+    demo["oauth"] = json!(3);
+    assert_eq!(
+        js(&format!(
+            "window.caveman({demo});document.querySelector('h2').textContent"
+        ))?,
+        "계정 등록 확인 중"
+    );
+    assert_eq!(
+        js("document.querySelector('main').innerText.includes('로그인 취소')")?,
+        false
+    );
     Ok(())
 }
 
@@ -774,6 +826,12 @@ mod tests {
             assert!(!source_is_local(origin))
         }
         assert!(!permitted(CONNECT, DELETE_CONFIRM));
+        for id in [HUB_LOGIN, HUB_MAIN_LOGIN, HUB_POOL, HUB_DEVICE] {
+            assert!(permitted(POD_HUB, id));
+            assert!(!permitted(CONNECT, id));
+            assert!(!permitted_input(id, CALLBACK));
+        }
+        assert!(permitted(POD_HUB, TO_NETWORK));
         assert!(permitted(DELETE_PAGE, DELETE_CONFIRM));
         assert!(!permitted_input(SSH_CONNECT, SHARED_KEY));
         assert!(permitted_input(SHARED_ADD, SHARED_KEY));

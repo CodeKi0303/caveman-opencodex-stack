@@ -9,6 +9,12 @@ pub enum Task {
     Components,
     /// Start interactive device authorization in this SSH terminal.
     Login,
+    /// Add a separate OAuth account to the OpenCodex pool. Private UI pipe only.
+    PoolLogin,
+    /// Sign in the Pod's main Codex CLI using its browser flow. Private UI pipe only.
+    BrowserLogin,
+    /// Switch only the built-in OpenAI provider of a server-auth Pod to pool mode.
+    EnablePool,
     /// End only the Pod's CLI login. Other registered accounts may remain.
     Logout,
     /// Validate an OpenAI-compatible URL and catalog. Read JSON on stdin.
@@ -19,7 +25,11 @@ pub enum Task {
     Probe,
 }
 
-const TOOL: &str = include_str!("pod_tools.cjs");
+const TOOL: &str = concat!(
+    include_str!("pod_tools.cjs"),
+    "\n",
+    include_str!("pod_oauth.cjs")
+);
 
 pub(super) fn run(
     paths: &Layout,
@@ -36,6 +46,36 @@ pub(super) fn run(
     check_system_unit(&name)?;
     ensure!(active(&name)?, "Pod not running");
     verify_container(&name, false)?;
+    if matches!(
+        task,
+        Task::PoolLogin | Task::BrowserLogin | Task::EnablePool
+    ) {
+        ensure!(
+            instance.auth == "server",
+            "Pod uses per-device authentication"
+        );
+    }
+    if matches!(task, Task::PoolLogin | Task::BrowserLogin) {
+        // One private SSH channel for the whole transaction. Keep the owner
+        // lock until exchange or cancellation. No desktop callback forwarding.
+        ensure!(
+            !json && !io::stdin().is_terminal() && !io::stdout().is_terminal(),
+            "Start browser authorization from Control Room"
+        );
+        let mode = if task == Task::PoolLogin {
+            "pool-login"
+        } else {
+            "browser-login"
+        };
+        let ok = pod_exec(&name, true)
+            .args(["/usr/local/bin/node", "-e", TOOL, mode])
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::null())
+            .status()?;
+        ensure!(ok.success(), "Browser authorization stopped");
+        return Ok(());
+    }
     if matches!(task, Task::Login | Task::Logout) {
         ensure!(
             instance.auth == "server",
@@ -62,12 +102,13 @@ pub(super) fn run(
     }
     let action = match task {
         Task::Components => "components",
+        Task::EnablePool => "enable-pool",
         Task::Test => "test",
         Task::Add => "add",
         Task::Probe => "probe",
         _ => unreachable!(),
     };
-    let stdin = task != Task::Components;
+    let stdin = !matches!(task, Task::Components | Task::EnablePool);
     let mut payload = Zeroizing::new(Vec::new());
     if stdin {
         ensure!(

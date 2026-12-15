@@ -196,7 +196,7 @@ def prepare(root, tool, manager, uid):
         dest.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy(lib,dest)
     (root/"etc/protocols").write_text("tcp 6 TCP\nudp 17 UDP\n")
-    (root/"etc/hosts").write_text("93.184.216.34 chatgpt.com\n")
+    (root/"etc/hosts").write_text("93.184.216.34 chatgpt.com auth.openai.com\n")
     (root/"etc/resolv.conf").write_text("nameserver 192.168.70.153\n")
     with (root/"etc/nsswitch.conf").open('a') as nss:nss.write("hosts: files\n")
     base="/home/owner" if uid else "/root"
@@ -338,6 +338,7 @@ def exercise(tool,manager,connect,outgoing,uid,release=None):
             return
         assert first["fw"]=="ready",("first",first["fw"])
         plan=first["outbound"]
+        assert plan["oauth"] is True
         assert plan["can_apply"] and plan["policy"]=="ready", ("plan",plan["policy"])
         assert plan["dns"]==[PC] and plan["https"]==["93.184.216.34"]
         outbound("allow-outbound","a"*64,fail="plan changed")
@@ -361,7 +362,7 @@ def exercise(tool,manager,connect,outgoing,uid,release=None):
         outgoing("udp",False,CONTAINER,OTHER)
         connect(18787,False)
         assert not network()["outbound"]["can_apply"]
-        (root/"etc/hosts").write_text("93.184.216.35 chatgpt.com\n")
+        (root/"etc/hosts").write_text("93.184.216.35 chatgpt.com auth.openai.com\n")
         next_plan=network()["outbound"]
         assert next_plan["stale"] and next_plan["can_apply"]
         outbound("allow-outbound",allowed["outbound"]["review"],fail="plan changed")
@@ -371,7 +372,7 @@ def exercise(tool,manager,connect,outgoing,uid,release=None):
         outbound("revoke-outbound",replaced["outbound"]["review"],upload=True)
         outgoing(443,False,CONTAINER,"93.184.216.35")
         assert after.read_bytes()==original
-        (root/"etc/hosts").write_text("93.184.216.34 chatgpt.com\n")
+        (root/"etc/hosts").write_text("93.184.216.34 chatgpt.com auth.openai.com\n")
         print("fixture=egress_scope_dns_tcp_udp_https_refresh_rollback_and_probe_lease",flush=True)
         assert first["gateway"]["blocked"] and first["admin"]["blocked"]
         network("allow-gateway",identity="0"*64,fail="identity changed")

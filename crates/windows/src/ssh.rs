@@ -539,6 +539,43 @@ fn invalid_reply() -> &'static str {
 
 // The endpoint, model and optional credential are never interpolated in SSH.
 // Bind even a read-only inspection to the selected Pod certificate.
+pub(crate) fn oauth_child(
+    host: &str,
+    owner: &str,
+    pod: &Pod,
+    main: bool,
+) -> Result<std::process::Child> {
+    let fp = pod
+        .fingerprint
+        .as_deref()
+        .filter(|s| admin::fingerprint(s))
+        .context(invalid_reply())?;
+    ensure!(
+        pod.active
+            && !pod.forward
+            && admin::pod(&pod.name)
+            && !owner.is_empty()
+            && admin::owner(owner)
+            && admin::destination(host),
+        "{}",
+        invalid_reply()
+    );
+    let operation = if main { "browser-login" } else { "pool-login" };
+    let command = remote_command(
+        owner,
+        &format!(
+            "cavectl pod-tools {} {operation} --fingerprint {fp}",
+            pod.name
+        ),
+    )?;
+    Ok(openssh("ssh.exe", host)?
+        .args(["-T", "--", host, &command])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?)
+}
 pub fn pod_tools(
     host: &str,
     owner: &str,
@@ -558,7 +595,7 @@ pub fn pod_tools(
             && admin::owner(owner)
             && matches!(
                 operation,
-                "components" | "login" | "logout" | "test" | "add" | "probe"
+                "components" | "login" | "logout" | "test" | "add" | "probe" | "enable-pool"
             ),
         "{}",
         invalid_reply()

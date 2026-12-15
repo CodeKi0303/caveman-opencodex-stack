@@ -21,7 +21,8 @@ alpha2_control=b8871913b35303251e1c3a8452103b9ae10d15923f51103dcb865dfd314ac0c8
 alpha3_control=8003aa0341a4c3a33a7a478cf10863bcce54a8a62dcdd8b9d22f97ce87079411
 alpha4_control=e56cdb1b7bd6b60f7de7753202fd1d80f1d6b8fce925ad77f32822882aef65e7
 personal1_control=a44e7608c7dcc5ceb42c685d37a1c9927305ab6cb39f6741787ee0a97cc5aaf6
-recognized_control() { [[ $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
+alpha6_control=491a5a9ceabc6f7a5eff8e8cd37c56711337a48f7722c40f6421b229af29bb3a
+recognized_control() { [[ $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
 case "$mode" in inspect|install|issuer|controller|maintenance) ;; *) exit 2 ;; esac
 fail() { printf 'CAVE2_ERROR|%s\n' "$1"; exit 1; }
 caller=$(id -un) || fail invalid_owner

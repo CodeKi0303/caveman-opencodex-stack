@@ -205,14 +205,8 @@ impl Form {
             160,
             t("구성 확인", "Check status"),
         );
-        self.button(
-            HUB_LOGIN,
-            402,
-            225,
-            161,
-            t("Codex 로그인", "Sign in to Codex"),
-        );
-        self.button(HUB_LOGOUT, 573, 225, 135, t("로그아웃", "Sign out"));
+        self.button(HUB_LOGIN, 402, 225, 161, t("풀 OAuth 로그인", "Pool OAuth"));
+        self.button(HUB_MAIN_LOGIN, 573, 225, 135, t("기본 OAuth", "Main OAuth"));
         self.button(HUB_UPGRADE, 718, 225, 162, t("도구 갱신", "Update tool"));
         self.label(
             552,
@@ -255,7 +249,16 @@ impl Form {
             325,
             t("구성 업데이트 및 복구", "Update or recover Pod"),
         );
-        self.button(HUB_BACK, LEFT, 441, 174, t("Pod 목록", "My Pods"));
+        self.button(HUB_BACK, LEFT, 441, 145, t("Pod 목록", "My Pods"));
+        self.button(HUB_POOL, 389, 441, 153, t("풀 모드 전환", "Enable pool"));
+        self.button(HUB_DEVICE, 554, 441, 145, t("기기 코드", "Device code"));
+        self.button(
+            HUB_LOGOUT,
+            711,
+            441,
+            169,
+            t("기본 로그아웃", "Sign out main"),
+        );
 
         self.page = SHARED_PAGE;
         self.label(

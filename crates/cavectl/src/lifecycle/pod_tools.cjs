@@ -38,7 +38,7 @@ async function request(url, token, data, address, timeout, method) {
       const status = res.statusCode;
       if (status < 200 || status >= 300) {
         res.destroy();
-        reject(new Problem(!address ? 'opencodex' :
+        reject(new Problem(!address ? (status === 409 ? 'login_busy' : 'opencodex') :
           status === 401 || status === 403 ? 'denied' :
           status === 404 ? 'models_path' : status < 400 ? 'redirect' : 'upstream'));
         return;
@@ -180,19 +180,39 @@ function configuredForOpenAI() {
   `],{stdio:'ignore',timeout:5000});
   return check.status===0;
 }
+function usableAccount(row) {
+  return !!row && row.hasCredential===true && !row.needsReauth && !row.paused &&
+    !row.selectionExcludedReason && !row.validationPending && !row.codexValidationPending &&
+    (!row.health || row.health.status==='healthy');
+}
+function accountSummary(roster, signedIn) {
+  const rows=Array.isArray(roster?.accounts)?roster.accounts:null;
+  const main=rows?.find(a=>a?.isMain===true && a.slotKind==='native-main');
+  const accounts=rows?.filter(a=>a?.isMain===false && a.slotKind==='pool') ?? [];
+  // A Pod's CLI main slot is independent of OpenCodex's additional logins.
+  // Never send account IDs, email, quota details, cookies or tokens to Windows.
+  const mainReady=signedIn && usableAccount(main);
+  const pooled=accounts.filter(usableAccount).length;
+  return {
+    account:!main?'unknown':mainReady?'recognized':'unavailable',
+    roster:!!rows,
+    poolTotal:accounts.length,
+    poolReady:pooled,
+    eligible:pooled+(mainReady?1:0),
+  };
+}
 async function inspect() {
   const rows = await providers();
   const upstream = rows.find(p => p.name === 'openai');
   const local = rows.find(p => p.name === localName);
   const cli = spawnSync(codex, ['--version'],{timeout:8000, encoding:'utf8',maxBuffer:2048});
   const login = spawnSync(codex,['login','status'],{timeout:8000,stdio:'ignore'});
-  const accounts = login.status === 0 ? await admin('codex-auth/accounts').catch(()=>null) : null;
-  const main = accounts?.accounts?.find(a => a.isMain === true);
+  const accounts = await admin('codex-auth/accounts').catch(()=>null);
   return {ok:true, opencodex:version('@bitkyc08/opencodex'),
     caveman:version('@caveman-ai/cli'), codex:cli.status === 0 ?
       (/^codex-cli ([0-9][0-9a-zA-Z.+-]{0,48})\s*$/.exec(cli.stdout)?.[1] ?? null):null,
     login:login.status === 0 ? 'signed' : login.status === 1 ? 'missing' : 'unknown',
-    account:!main ? 'unknown' : main.hasCredential && !main.needsReauth && !main.paused ? 'recognized':'unavailable',
+    ...accountSummary(accounts,login.status===0),
     openai:configuredForOpenAI() && !!upstream && !upstream.disabled && upstream.adapter==='openai-responses' &&
       upstream.authMode==='forward' && upstream.baseUrl==='https://chatgpt.com/backend-api/codex',
     mode:upstream?.codexAccountMode==='pool'?'pool':
@@ -212,9 +232,7 @@ function modelCatalog() {
 }
 function versionOfClient() { return version('@openai/codex') || '0.177.3'; }
 
-// Exactly one Codex generation may cross this temporary listener. Even when
-// Codex retries, no auth header, tool traffic or other request is forwarded.
-async function probe(model) {
+async function prepareProbe(model) {
   requireThat(configuredForOpenAI(),'provider');
   requireThat(typeof model === 'string' && model.length <= 128 && /^[A-Za-z0-9][\w.+:/-]*$/.test(model)
     && !model.includes('..') && !model.includes('//') && !model.endsWith('/'), 'model');
@@ -224,9 +242,15 @@ async function probe(model) {
   const local = model.startsWith(localName+'/');
   if(!local) {
     const info=await inspect();
-    requireThat(info.openai && info.mode==='pool' && info.account==='recognized' &&
-      info.login==='signed' && !model.includes('/'),'account');
+    requireThat(info.openai && info.mode==='pool' && info.roster &&
+      info.eligible>0 && !model.includes('/'),'account');
   }
+  return {catalog,local};
+}
+// Exactly one Codex generation may cross this temporary listener. Even when
+// Codex retries, no auth header, tool traffic or other request is forwarded.
+async function probe(model) {
+  const {catalog,local}=await prepareProbe(model);
   const dir=fs.mkdtempSync('/tmp/caveman-probe-');
   const http=require('node:http');
   const expected='CVM_'+require('node:crypto').randomBytes(10).toString('hex');
@@ -310,6 +334,17 @@ async function probe(model) {
 async function run() {
   const task = process.argv[1];
   if (task === 'components') return inspect();
+  if (task === 'pool-login' || task === 'browser-login') return browserLogin(task);
+  if (task === 'enable-pool') {
+    requireThat(process.env.CLIENT_AUTH_MODE === 'server','auth_mode');
+    const prior=await inspect();
+    requireThat(prior.openai && ['direct','pool'].includes(prior.mode),'provider');
+    if (prior.mode==='direct')
+      await admin('providers?name=openai',{codexAccountMode:'pool'},'PATCH');
+    const current=await inspect();
+    requireThat(current.openai && current.mode==='pool','auth_mode');
+    return current;
+  }
   requireThat(task === 'test' || task === 'add' || task==='probe','input');
   const raw = fs.readFileSync(0);
   requireThat(raw.length>0 && raw.length<=16384,'input');

@@ -149,6 +149,7 @@ pub(crate) struct Report {
 }
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Outbound {
+    pub oauth: bool,
     pub state: String,
     pub status: Option<u16>,
     pub policy: String,
@@ -161,6 +162,13 @@ pub(crate) struct Outbound {
     pub can_apply: bool,
 }
 impl Outbound {
+    pub fn domains(&self) -> &'static str {
+        if self.oauth {
+            "chatgpt.com, auth.openai.com"
+        } else {
+            "chatgpt.com"
+        }
+    }
     pub fn reachable(&self) -> bool {
         self.state == "tls"
     }
@@ -170,6 +178,10 @@ impl Outbound {
             return Ok(Self::default());
         }
         let state = v["state"].as_str().context(bad)?;
+        let oauth = match v.get("oauth") {
+            Some(value) => value.as_bool().context(bad)?,
+            None => false,
+        };
         let policy = v["policy"].as_str().context(bad)?;
         let ip: Option<Ipv4Addr> = serde_json::from_value(v["ip"].clone()).ok().context(bad)?;
         let dns: Vec<Ipv4Addr> = serde_json::from_value(v["dns"].clone()).ok().context(bad)?;
@@ -226,6 +238,7 @@ impl Outbound {
                 .context(bad)?
         }
         Ok(Self {
+            oauth,
             state: state.into(),
             status,
             policy: policy.into(),

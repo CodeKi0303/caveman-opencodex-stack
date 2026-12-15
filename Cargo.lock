@@ -281,7 +281,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cavectl"
-version = "2.0.0-alpha.6"
+version = "2.0.0-alpha.6-oauth.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "caveman-windows"
-version = "2.0.0-alpha.6-ui.1"
+version = "2.0.0-alpha.6-oauth.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -374,6 +374,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "tempfile",
  "tokio",
  "tokio-rustls",

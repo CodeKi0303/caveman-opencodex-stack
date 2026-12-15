@@ -41,6 +41,7 @@ mod layout;
 mod live;
 mod local_bridge;
 mod models;
+mod oauth;
 use models::*;
 mod pc;
 mod pod;
@@ -992,12 +993,13 @@ fn administer(h: HWND, action: Action) -> Result<()> {
         secret = Zeroizing::new(text(h, CALLBACK));
         set(h, CALLBACK, "");
         ensure!(
-            secret.starts_with("http://localhost:1455/auth/callback?")
+            (secret.starts_with("http://localhost:1455/auth/callback?")
+                || secret.starts_with("http://127.0.0.1:1455/auth/callback?"))
                 && !secret.contains(['\r', '\n']),
             "{}",
             t(
-                "localhost:1455의 전체 콜백 URL을 입력하세요.",
-                "Enter the full localhost:1455 callback URL."
+                "localhost 또는 127.0.0.1의 1455 포트로 돌아온 전체 콜백 주소를 입력하세요.",
+                "Enter the full local callback at localhost or 127.0.0.1 on port 1455."
             )
         );
     }
@@ -1089,9 +1091,11 @@ fn action(h: HWND, id: i32) -> Result<()> {
         return Ok(());
     }
     match id {
-        POD_HUB | SHOW_COMPONENTS | HUB_LOGIN | HUB_LOGOUT | HUB_UPDATE | HUB_SHARED | HUB_TEST
-        | HUB_UPGRADE | SHARED_TEST | SHARED_ADD | SHARED_BACK | SHARED_OPEN | HUB_BACK
-        | SHARED_HTTP | SHARED_RESPONSES => pod::handle(h, id)?,
+        POD_HUB | SHOW_COMPONENTS | HUB_LOGIN | HUB_MAIN_LOGIN | HUB_DEVICE | HUB_POOL
+        | HUB_LOGOUT | HUB_UPDATE | HUB_SHARED | HUB_TEST | HUB_UPGRADE | SHARED_TEST
+        | SHARED_ADD | SHARED_BACK | SHARED_OPEN | HUB_BACK | SHARED_HTTP | SHARED_RESPONSES => {
+            pod::handle(h, id)?
+        }
         LOCAL | SAVED | APPS | CLIENTS | PERSONAL => show_page(h, id),
         TO_MODELS => {
             show_page(h, MODEL_EDITOR);
@@ -1568,6 +1572,15 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             status_line(h);
             surface::push(h, false);
         }
+        oauth::CHANGED => {
+            if BUSY.load(Ordering::Relaxed)
+                && let Some(note) = oauth::progress()
+            {
+                feedback(h, note, false);
+                surface::push(h, true);
+            }
+        }
+        WM_CLOSE if BUSY.load(Ordering::Relaxed) && oauth::cancel(h as usize) => {}
         WM_CLOSE if BUSY.load(Ordering::Relaxed) => info(
             h,
             t(
