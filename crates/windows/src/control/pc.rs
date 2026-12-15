@@ -79,8 +79,44 @@ impl Target {
     fn call(&self, request: &Value, bundle: Option<&[u8]>) -> Result<Value> {
         self.piped(AGENT, request, bundle)
     }
+    fn login_child(&self, request: &Value) -> Result<std::process::Child> {
+        let bytes = Zeroizing::new(serde_json::to_vec(request)?);
+        ensure!(
+            request["op"] == "cli-login" && bytes.len() < 512 * 1024,
+            "Invalid CLI login"
+        );
+        let mut child = self
+            .bind()?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let send = (|| -> std::io::Result<()> {
+            let input = child.stdin.as_mut().unwrap();
+            writeln!(input, "{}", AGENT.len())?;
+            input.write_all(AGENT.as_bytes())?;
+            input.write_all(&bytes)?;
+            input.write_all(b"\n")?;
+            input.flush()
+        })();
+        if send.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("{}", reason("login_start"));
+        }
+        Ok(child)
+    }
 
     fn piped(&self, agent: &'static str, request: &Value, bundle: Option<&[u8]>) -> Result<Value> {
+        self.transfer(agent, request, bundle, None)
+    }
+    fn transfer(
+        &self,
+        agent: &'static str,
+        request: &Value,
+        bundle: Option<&[u8]>,
+        mut native: Option<std::fs::File>,
+    ) -> Result<Value> {
         let message = Zeroizing::new(serde_json::to_vec(request)?);
         ensure!(message.len() < 512 * 1024, "Connection payload limit");
         let mut command = self.bind()?;
@@ -101,6 +137,9 @@ impl Target {
             pipe.write_all(b"\n")?;
             if let Some(bytes) = bundle {
                 pipe.write_all(bytes)?;
+            }
+            if let Some(file) = native.as_mut() {
+                std::io::copy(file, &mut pipe)?;
             }
             Ok(())
         })();
@@ -134,8 +173,12 @@ impl Target {
     }
 }
 
-fn reason(code: &str) -> &'static str {
+pub(super) fn reason(code: &str) -> &'static str {
     match code {
+        "login_start" | "login_url" | "expired" | "callback" | "exchange" | "unconfirmed" => t(
+            "기기에서 Codex 로그인을 시작할 수 없습니다. 로그인 포트와 네트워크를 확인하세요.",
+            "Check the device's Codex login, local port and network.",
+        ),
         "live_check" => t(
             "원격 Codex 응답을 확인하지 못했습니다. 기기 연결, 모델 ID와 로그인 상태를 확인하세요.",
             "Check the remote connection, model ID and login.",
@@ -258,6 +301,7 @@ fn reason(code: &str) -> &'static str {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Task {
+    Login,
     Probe,
     Install,
     Status,
@@ -271,6 +315,7 @@ enum Task {
 impl Task {
     fn name(self) -> &'static str {
         match self {
+            Self::Login => "cli-login",
             Self::Probe => "probe",
             Self::Install => "install",
             Self::Status => "status",
@@ -567,7 +612,18 @@ fn provision(
     q["cert"] = json!(p.ca_pem);
     q["bundle_sha"] = json!(archive_sha);
     q["client_sha"] = json!(client_sha);
-    let prep = target.call(&q, Some(&archive))?;
+    let local_package = if q["version"] == "" || q["version"] == win_cli::native_cli::VERSION {
+        win_cli::native_cli::bundled_linux()?
+    } else {
+        None
+    };
+    if let Some(package) = &local_package {
+        q["bundle_size"] = json!(archive.len());
+        q["cli_size"] = json!(package.metadata()?.len());
+    }
+    let prep = target.transfer(AGENT, &q, Some(&archive), local_package)?;
+    q.as_object_mut().unwrap().remove("bundle_size");
+    q.as_object_mut().unwrap().remove("cli_size");
     if prep["configured"] == true {
         return Ok(prep);
     }
@@ -645,7 +701,13 @@ pub(super) fn reports(p: &client::Profile) -> DeviceReports {
         .map(|(_, records)| records.clone())
         .unwrap_or_default()
 }
-fn perform(target: &Target, task: Task, requested: &str, p: client::Profile) -> Result<String> {
+fn perform(
+    window: usize,
+    target: &Target,
+    task: Task,
+    requested: &str,
+    p: client::Profile,
+) -> Result<String> {
     let live = client::load()?;
     ensure!(
         live.name == p.name && live.key == p.key && live.url == p.url,
@@ -677,12 +739,45 @@ fn perform(target: &Target, task: Task, requested: &str, p: client::Profile) -> 
     } else {
         q["version"] = json!(requested);
     }
-    let reply = if task == Task::Install {
+    let mut reply = if task == Task::Install {
         provision(target, &p, &scope, q)?
+    } else if task == Task::Update
+        && q["version"] == win_cli::native_cli::VERSION
+        && let Some(pkg) = win_cli::native_cli::bundled_linux()?
+    {
+        q["cli_size"] = json!(pkg.metadata()?.len());
+        target.transfer(AGENT, &q, None, Some(pkg))?
+    } else if task == Task::Login {
+        oauth::remote_login(window, || target.login_child(&q))?;
+        q["op"] = json!("status");
+        let updated = target.call(&q, None)?;
+        ensure!(updated["cli_signed"] == true, "{}", reason("unconfirmed"));
+        updated
     } else {
         target.call(&q, None)?
     };
-    let summary = render(target, task, &reply)?;
+    let mut summary = render(target, task, &reply)?;
+    if task == Task::Install && p.mode == "forward" && reply["cli_signed"] == false {
+        let login = (|| -> Result<()> {
+            let current = client::remote_pc::scope(&p)?;
+            ensure!(
+                current.can_enroll && current.scope == scope.scope,
+                "{}",
+                reason("wrong_user")
+            );
+            let mut request = context_for(&p, &current)?;
+            request["op"] = json!("cli-login");
+            oauth::remote_login(window, || target.login_child(&request))
+        })();
+        if login.is_ok() {
+            reply["cli_signed"] = json!(true);
+        } else {
+            summary.push_str(t(
+                "\r\n기기 연결은 유지했습니다. ‘Codex CLI 로그인’으로 다시 시도하세요.",
+                "\r\nDevice connected. Retry Codex CLI sign-in on its device page.",
+            ));
+        }
+    }
     if reply["configured"] == true || reply.get("legacy").is_some() {
         let address = match target {
             Target::Wsl(_) => target.title(),
@@ -692,7 +787,14 @@ fn perform(target: &Target, task: Task, requested: &str, p: client::Profile) -> 
         let mut cached = reports(&p);
         if reply["configured"] == true {
             let mut state = serde_json::Map::new();
-            for k in ["verified", "running", "applied", "compression", "response"] {
+            for k in [
+                "verified",
+                "running",
+                "applied",
+                "compression",
+                "response",
+                "cli_signed",
+            ] {
                 if let Some(flag) = reply[k].as_bool() {
                     state.insert(k.to_owned(), json!(flag));
                 }
@@ -722,6 +824,7 @@ pub(super) fn version_ok(s: &str) -> bool {
 fn op(id: i32) -> Option<Task> {
     Some(match id {
         PC_INSTALL => Task::Install,
+        PC_LOGIN => Task::Login,
         PC_STATUS => Task::Status,
         PC_SYNC => Task::Sync,
         PC_PROBE => Task::Probe,
@@ -771,7 +874,7 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
         ));
     }
     let n = reply["models"].as_u64().context("Missing catalog count")?;
-    let p = reply["local"]
+    let _port = reply["local"]
         .as_u64()
         .filter(|n| (19000..20000).contains(n))
         .context("Invalid bridge port")?;
@@ -818,6 +921,7 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
         t("압축 꺼짐", "Compression off")
     };
     let action = match action {
+        Task::Login => t("기기 Codex CLI 로그인 확인", "Device Codex CLI signed in"),
         Task::Probe => t("Codex 응답 정상 · openai", "Codex verified · openai"),
         Task::Install => t("설치 및 연결 완료", "Installed and connected"),
         Task::Status => t("상태 확인", "Status"),
@@ -828,7 +932,7 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
         Task::Compress | Task::Direct => t("요청 압축 설정 완료", "Compression verified"),
     };
     Ok(format!(
-        "{header}    ·    {action}\r\nCaveman {state}    ·    127.0.0.1:{p}\r\nCodex {v}    ·    {n} {}    ·    {mode}",
+        "{header}    ·    {action}\r\nCaveman {state}    ·    Codex {v}    ·    {n} {}    ·    {mode}",
         t("개 모델", "models")
     ))
 }
@@ -868,12 +972,17 @@ fn run_form(h: HWND, id: i32, approve: impl FnOnce(&str) -> bool) -> Result<()> 
         "Import a personal device profile under Connection first.",
     ))?;
     let title = target.title();
-    let ver = if version.is_empty() {
+    let ver = if version.is_empty() && task == Task::Install {
+        t(
+            "기존 관리 버전 또는 동봉 버전",
+            "Existing managed or bundled version",
+        )
+    } else if version.is_empty() {
         t("최신 안정 버전", "Latest stable")
     } else {
         &version
     };
-    if !matches!(task, Task::Status | Task::Sync) {
+    if !matches!(task, Task::Status | Task::Sync | Task::Login) {
         let what = match task {
             Task::Probe=>format!("{}\n{}  ·  openai  ·  {version}\n{}",profile.url,
                 if profile.mode=="forward"{t("이 기기의 인증 정보를 Pod에 전달합니다.","Forward this device's credentials to the Pod.")}
@@ -942,8 +1051,9 @@ fn run_form(h: HWND, id: i32, approve: impl FnOnce(&str) -> bool) -> Result<()> 
             "Checking settings and bridge status.",
         )
     };
+    let window = h as usize;
     super::task(h, &format!("{title}\r\n{note}"), move || {
-        let summary = perform(&target, task, &version, profile)
+        let summary = perform(window, &target, task, &version, profile)
             .map_err(|error| anyhow::anyhow!("{title}\r\n{error}"))?;
         Ok((summary, Next::Stay))
     });

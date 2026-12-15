@@ -77,6 +77,17 @@
       scene(16, fresh);
       test('어떻게 시작할까요');
       assert(!root.querySelector('nav') && root.querySelectorAll('.choice').length === 2, 'two choices');
+      click('Codex CLI 설치·로그인');
+      assert(!Object.keys(sent(585)).length, 'first-use CLI takes no account data');
+      scene(16, { ...fresh, busy: true, oauth: 2, deviceOAuth: 1 });
+      test('브라우저 승인 대기');
+      assert(
+        main().innerText.includes('이 PC · Codex CLI') && !main().innerText.includes('Pod'),
+        'Windows account',
+      );
+      assert(!main().innerText.includes('1455'), 'no sign-in port settings');
+      scene(16, { ...fresh, windowsSigned: true });
+      assert(!main().querySelector('[data-action="585"]'), 'existing Windows login retained');
       click('연결 파일로 시작');
       test('이 PC에 연결할 서버');
       assert(main().querySelector('input[type=password]'), 'password control');
@@ -90,6 +101,20 @@
       assert(imported[456] && imported[103] === 'test-only', 'Codex only');
       test('이 PC');
       assert(!root.innerText.includes('test-only'), 'secret');
+      scene(17, { profile: { ...seed.profile, mode: 'server' }, windowsSigned: false });
+      assert(
+        main().querySelector('[data-action="585"]') && main().querySelector('[data-action="530"]'),
+        'separate Pod and CLI accounts',
+      );
+      click('Pod 로그인');
+      flow(530, 530);
+      test('Codex OAuth 로그인');
+      scene(17, { profile: { ...seed.profile, mode: 'forward' }, windowsSigned: false });
+      assert(!main().innerText.includes('Pod 로그인'), 'no Pod login in forward mode');
+      click(585);
+      flow(585, 17, { windowsSigned: true, windowsVersion: '0.177.4' });
+      assert(main().innerText.includes('0.177.4'), 'show the current local CLI version');
+      assert(!main().querySelector('[data-action="585"]'), 'successful Windows login');
       click('요청 압축');
       assert(sent(108)[108] === false, 'compression off');
       scene(17);
@@ -111,6 +136,13 @@
       sent(19);
       scene(19);
       test('기기 설정');
+      assert(!main().innerText.includes('설치할 버전'), 'Windows version optional');
+      click(490);
+      assert(flow(490, 19)[488] === '', 'stable Windows update');
+      main().querySelector('#f488').closest('details').open = true;
+      set(488, '0.177.4');
+      click(490);
+      assert(flow(490, 19)[488] === '0.177.4', 'pinned Windows update');
       click(489);
       flow(489, 19);
       test('기기 설정');
@@ -136,6 +168,25 @@
       click('상태 확인');
       assert(flow(303, 12)[302].startsWith('WSL'), 'WSL target');
       test('Ubuntu');
+      assert(main().innerText.includes('0.177.3'), 'show the remote CLI version');
+      click(586);
+      assert(sent(586)[302] === 'WSL · Ubuntu 24.04', 'device login target');
+      scene(12, { busy: true, oauth: 2, deviceOAuth: 2 });
+      test('브라우저 승인 대기');
+      assert(
+        main().innerText.includes('Ubuntu') && !main().innerText.includes('계정 풀'),
+        'remote CLI login scope',
+      );
+      click('로그인 취소');
+      sent(-1);
+      scene(12, { failed: true });
+      test('Ubuntu');
+      click('기기 설정');
+      assert(!main().innerText.includes('설치할 버전'), 'remote version optional');
+      click(307);
+      const update = flow(307, 12);
+      assert(update[302] === 'WSL · Ubuntu 24.04' && update[305] === '', 'stable remote update');
+      click('돌아가기');
       click('앱 연결');
       assert(flow(309, 12)[302] === 'WSL · Ubuntu 24.04', 'disconnect target');
       test('Ubuntu');
@@ -313,6 +364,59 @@
       click(547);
       assert(flow(547, 531)[543] === 'test', 'shared key');
       test('공유 로컬');
+      scene(21, { ...fresh, firstSetup: true });
+      test('내 서버 준비');
+      assert(!main().innerText.match(/포트|방화벽|설치 도구만 준비/), 'fresh server uses safe defaults');
+      click('설치하고 이 PC 연결');
+      assert(!Object.keys(sent(587)).length, 'initial enrollment has no renderer-provided defaults');
+      for (let setupStage = 1; setupStage <= 5; setupStage++) {
+        scene(21, {
+          ...fresh,
+          firstSetup: true,
+          busy: true,
+          setupStage,
+          fields: { ...seed.fields, 11: '' },
+        });
+        test();
+        assert(root.querySelectorAll('.steps .passed').length === setupStage, 'visible setup progress');
+        assert(!main().querySelector('input,button'), 'automatic setup');
+      }
+      scene(17);
+      test('이 PC');
+      scene(20);
+      test('내 서버 선택');
+      click('이 PC 연결');
+      assert(!Object.keys(flow(584, 17)).length, 'connect selected Pod without raw settings');
+      scene(20, { pods: [{ ...seed.pods[0], active: false }] });
+      assert(!main().querySelector('[data-action="584"]'), 'cannot connect stopped Pod');
+      scene(22, fresh);
+      test('개인 서버 만들기');
+      assert(
+        !main().innerText.match(/포트|방화벽/) && main().querySelector('#f240').value === 'opencodex',
+        'ports collapsed, name prefilled',
+      );
+      click(583);
+      const create = flow(583, 17);
+      assert(
+        create[225] === 'auto' &&
+          create[514] === 'auto' &&
+          create[517] &&
+          !create[204] &&
+          create[240] === 'opencodex',
+        'quick setup defaults',
+      );
+      scene(22, { ...fresh, pods: [{ name: 'opencodex' }, { name: 'opencodex2' }] });
+      assert(main().querySelector('#f240').value === 'opencodex3', 'choose unused Pod name');
+      main().querySelector('details').open = true;
+      main().querySelector('#f2250').click();
+      set(514, '18999');
+      set(204, 'device');
+      click(583);
+      const custom = flow(583, 17);
+      assert(
+        custom[225] === '' && custom[514] === '18999' && custom[204],
+        'respect explicit setup choices',
+      );
       scene(16, fresh);
       test('어떻게 시작');
       click('SSH로 내 서버 준비');
@@ -325,8 +429,12 @@
       test('설치 환경');
       click(231);
       flow(231, 22, fresh);
-      test('설치할 내용');
-      root.querySelector('#f2250').click();
+      test('개인 서버 만들기');
+      assert(
+        root.querySelector('#f2250').checked && root.querySelector('#f517').checked,
+        'automatic ports and web',
+      );
+      main().querySelector('details').open = true;
       click(212);
       const blocked = {
         online: true,

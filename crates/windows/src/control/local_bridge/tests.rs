@@ -146,10 +146,15 @@ fn connect_codex_with_busy_port() -> Result<()> {
             && std::env::var_os("CLAUDE_USER_DATA_DIR").as_deref()
                 == Some(root.join("claude-data").as_os_str())
     );
-    fs::create_dir(&codex)?;
-    fs::create_dir(&claude)?;
+    let empty_home = std::env::var_os("CAVEMAN_TEST_CLI_BUNDLE").is_some();
     let original = "model = \"trial/test\"\n# local customization\n";
-    fs::write(codex.join("config.toml"), original)?;
+    if empty_home {
+        ensure!(!codex.exists());
+    } else {
+        fs::create_dir(&codex)?;
+        fs::write(codex.join("config.toml"), original)?;
+    }
+    fs::create_dir(&claude)?;
     fs::write(claude.join("settings.json"), b"{}")?;
     let (service, pem) = gateway()?;
     let dir = root.join("server");
@@ -183,6 +188,19 @@ fn connect_codex_with_busy_port() -> Result<()> {
     client::issue(&dir, &name, &conn, &password, false, old)?;
     let old_profile = client::import(&conn, &password, |_| false)?;
     let test = (|| -> Result<()> {
+        if empty_home {
+            ensure!(
+                super::super::win_cli::diagnostic_binary().is_err(),
+                "Expected a fresh CLI environment"
+            );
+            super::super::win_cli::prepare()?;
+            ensure!(super::super::win_cli::diagnostic_binary()?.starts_with(root));
+            ensure!(super::super::win_cli::signed() == Some(false));
+            ensure!(
+                super::super::win_cli::current_version().as_deref()
+                    == Some(super::super::win_cli::native_cli::VERSION)
+            );
+        }
         let child = worker()?;
         let legacy = std::env::var_os("CAVEMAN_FIXTURE_LEGACY").is_some();
         ensure!(if legacy {
@@ -202,7 +220,11 @@ fn connect_codex_with_busy_port() -> Result<()> {
                 && live.key == old_profile.key
                 && live.local_key == old_profile.local_key
         );
-        ensure!(note.contains(&old.to_string()));
+        ensure!(
+            note.contains("Codex")
+                && !note.contains(&old.to_string())
+                && !note.contains("127.0.0.1")
+        );
         ensure!(verified(live.port, child.0.id())? && verified(occupied, std::process::id())?);
         let contents = Zeroizing::new(fs::read_to_string(codex.join("config.toml"))?);
         ensure!(
@@ -217,6 +239,10 @@ fn connect_codex_with_busy_port() -> Result<()> {
         ensure!(failed.is_err() && client::managed_codex_only()?);
         ensure!(fs::read(claude.join("settings.json"))? == b"{}");
         client::restore()?;
+        if empty_home {
+            ensure!(!codex.join("config.toml").exists() && !codex.join("auth.json").exists());
+            fs::write(codex.join("config.toml"), original)?;
+        }
         ensure!(fs::read_to_string(codex.join("config.toml"))? == original);
         ensure!(client::set_port_for(&old_profile, old).is_err());
         super::super::apply_active(true)?;
@@ -231,7 +257,7 @@ fn connect_codex_with_busy_port() -> Result<()> {
         fs::write(codex.join("config.toml"), original)?;
         let blocked = denied.is_some();
         println!(
-            "verified busy-port recovery, blocked={blocked}, invalid TOML preserved, no changes to Claude, same credential and gateway, restore and port reuse, legacy={legacy}"
+            "verified cold start={empty_home}, busy-port recovery, blocked={blocked}, invalid TOML preserved, no changes to Claude, same credential and gateway, restore and port reuse, legacy={legacy}"
         );
         drop(child);
         Ok(())

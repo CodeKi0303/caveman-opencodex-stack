@@ -34,14 +34,57 @@ pub(super) fn components() -> Option<Value> {
 }
 
 pub(super) fn pair(h: HWND, report: crate::network::Report, allow_web: bool) -> Result<()> {
+    let target = setup::selected(h)?;
+    let web = allow_web && report.admin.is_some_and(crate::network::Endpoint::online);
+    if !confirm(
+        h,
+        &quick::confirmation(
+            &target,
+            &report.pod.name,
+            report.pod.forward,
+            web,
+            false,
+            false,
+            false,
+        ),
+    ) {
+        return Ok(());
+    }
+    let handle = h as usize;
+    task(
+        h,
+        t(
+            "Codex 설치와 연결을 확인합니다.",
+            "Checking Codex installation and connection.",
+        ),
+        move || {
+            win_cli::prepare()?;
+            let message = pair_verified(&target, &report, web)?;
+            Ok((quick::finish_login(handle, message), Next::Home))
+        },
+    );
+    Ok(())
+}
+
+pub(super) fn pair_verified(
+    target: &setup::Target,
+    report: &crate::network::Report,
+    web: bool,
+) -> Result<String> {
     use base64::{
         Engine,
         engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     };
     use rand::{Rng, RngCore, rngs::OsRng};
     use sha2::{Digest, Sha256};
-    let target = setup::selected(h)?;
-    let pod = report.pod;
+    let pod = &report.pod;
+    ensure!(
+        pod.active
+            && report.gateway.online()
+            && !report.certificate.is_empty()
+            && (!web || report.admin.is_some_and(crate::network::Endpoint::online)),
+        "Cannot verify this Pod"
+    );
     let fingerprint = Sha256::digest(&report.certificate);
     ensure!(
         pod.fingerprint
@@ -53,140 +96,87 @@ pub(super) fn pair(h: HWND, report: crate::network::Report, allow_web: bool) -> 
             "Pod certificate changed. Check again."
         )
     );
-    if client::load().is_ok_and(|p| {
-        p.url == pod.endpoint()
-            && crate::dashboard::cert_hash(&p.ca_pem)
-                .is_ok_and(|fp| fp == STANDARD.encode(fingerprint))
-    }) {
-        show_page(h, LOCAL);
-        feedback(
-            h,
-            t(
-                "같은 Pod의 활성 연결을 유지했습니다. 새 장치를 발급하지 않았습니다.",
-                "This Pod is already active. Kept the existing device.",
-            ),
-            false,
-        );
-        return Ok(());
+    if let Ok(mut current) = client::load()
+        && current.url == pod.endpoint()
+        && current.mode == if pod.forward { "forward" } else { "server" }
+        && crate::dashboard::cert_hash(&current.ca_pem)
+            .is_ok_and(|fp| fp == STANDARD.encode(fingerprint))
+    {
+        if !client::is_applied()? {
+            return apply_active(true);
+        }
+        reconnect()?;
+        local_bridge::wait(&mut current)?;
+        client::sync(&current)?;
+        return Ok(t(
+            "기존 기기 등록으로 다시 연결했습니다.",
+            "Reconnected the existing device.",
+        )
+        .into());
     }
     let id = format!("winpc{:012x}", OsRng.r#gen::<u64>() & 0xffffffffffff);
-    let account = if pod.forward {
-        t(
-            "이 PC의 Codex 인증 정보가 이 서버로 전달됩니다. 신뢰하는 서버인지 확인하세요.",
-            "This PC's Codex credentials will be forwarded to this server. Use only a trusted server.",
+    let mut random = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(&mut *random);
+    let password = Zeroizing::new(URL_SAFE_NO_PAD.encode(random.as_slice()));
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port();
+    let envelope = ssh::pair(&target.host, &target.owner, pod, &id, port, web, &password)?;
+    let mut imported = false;
+    let result = switch_prepared(true, || {
+        let p = client::import_checked(&envelope, &password, |p| {
+            ensure!(
+                p.url == pod.endpoint()
+                    && p.name == id
+                    && p.port == port
+                    && (p.mode == "forward") == pod.forward
+                    && p.admin_port == pod.admin_port
+                    && p.admin_key.is_some() == web
+                    && crate::dashboard::cert_hash(&p.ca_pem)? == STANDARD.encode(fingerprint),
+                "Unexpected server identity or permissions"
+            );
+            Ok(())
+        })?;
+        imported = true;
+        Ok(p)
+    });
+    if !imported {
+        // Revoke only the freshly generated device after a confirmed issue.
+        // Never guess which credential to revoke after an SSH timeout.
+        let cmd = admin::command(Action::Revoke, &pod.name, "", &id, false)
+            .context("Invalid enrollment")?;
+        if ssh::run(
+            &target.host,
+            &target.owner,
+            &cmd,
+            Action::Revoke,
+            Zeroizing::new(String::new()),
         )
-    } else {
-        t(
-            "개인 Pod의 계정을 사용합니다.",
-            "Use the personal Pod's account.",
-        )
-    };
-    let web = allow_web
-        && confirm(
-            h,
-            &format!(
-                "{} · {}\n\n{}",
-                target.host,
-                pod.name,
+        .is_err()
+        {
+            anyhow::bail!(
+                "{id} · {}",
                 t(
-                    "이 기기에 원본 OpenCodex 웹 편집 권한도 포함할까요? 이 Pod 전체의 계정과 공급자를 바꿀 수 있습니다. 아니요를 선택하면 모델 연결만 설정합니다.",
-                    "Include OpenCodex dashboard editing for this Pod? This can change all accounts and providers in the Pod. No grants model access only."
+                    "등록 취소를 확인하지 못했습니다. 장치 목록을 확인하세요.",
+                    "Could not verify cancellation. Check device access."
                 )
-            ),
-        );
-    let options = if web {
-        t("Codex와 원본 웹 편집", "Codex and dashboard editing")
-    } else {
-        t("Codex만", "Codex only")
-    };
-    if !confirm(
-        h,
-        &format!(
-            "{}  ·  {}  ·  {id}\n{}\n{options}\n\n{account}\n\n{}",
-            target.host,
-            pod.name,
-            pod.endpoint(),
-            t(
-                "기기를 등록하고 이 PC의 Codex에 연결할까요? 다른 서버에 연결된 앱은 원래 설정으로 복원합니다. 기존 기기 등록과 비밀번호는 복사하지 않습니다.",
-                "Register this PC and connect Codex? Existing managed settings will be restored before switching."
             )
-        ),
-    ) {
-        return Ok(());
+        }
     }
-    task(
-        h,
-        t(
-            "기기를 등록하고 Codex에 연결합니다.",
-            "Registering this device and connecting Codex.",
-        ),
-        move || {
-            let mut random = Zeroizing::new([0u8; 32]);
-            OsRng.fill_bytes(&mut *random);
-            let password = Zeroizing::new(URL_SAFE_NO_PAD.encode(random.as_slice()));
-            let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
-                .local_addr()?
-                .port();
-            let envelope = ssh::pair(&target.host, &target.owner, &pod, &id, port, web, &password)?;
-            let mut imported = false;
-            let result = switch(true, || {
-                let p = client::import_checked(&envelope, &password, |p| {
-                    ensure!(
-                        p.url == pod.endpoint()
-                            && p.name == id
-                            && p.port == port
-                            && (p.mode == "forward") == pod.forward
-                            && p.admin_port == pod.admin_port
-                            && p.admin_key.is_some() == web
-                            && crate::dashboard::cert_hash(&p.ca_pem)?
-                                == STANDARD.encode(fingerprint),
-                        "Unexpected server identity or permissions"
-                    );
-                    Ok(())
-                })?;
-                imported = true;
-                Ok(p)
-            });
-            if !imported {
-                // Revoke only the freshly generated device after a confirmed issue.
-                // Never guess which credential to revoke after an SSH timeout.
-                let cmd = admin::command(Action::Revoke, &pod.name, "", &id, false)
-                    .context("Invalid enrollment")?;
-                if ssh::run(
-                    &target.host,
-                    &target.owner,
-                    &cmd,
-                    Action::Revoke,
-                    Zeroizing::new(String::new()),
+    let message = result.with_context(|| {
+        if imported {
+            format!(
+                "{id} · {}",
+                t(
+                    "기기 등록은 저장됐습니다. 저장된 연결에서 다시 시도하세요.",
+                    "Device saved. Retry from Profiles."
                 )
-                .is_err()
-                {
-                    anyhow::bail!(
-                        "{id} · {}",
-                        t(
-                            "등록 취소를 확인하지 못했습니다. 장치 목록을 확인하세요.",
-                            "Could not verify cancellation. Check device access."
-                        )
-                    )
-                }
-            }
-            let message = result.with_context(|| {
-                if imported {
-                    format!(
-                        "{id} · {}",
-                        t(
-                            "기기 등록은 저장됐습니다. 저장된 연결에서 다시 시도하세요.",
-                            "Device saved. Retry from Profiles."
-                        )
-                    )
-                } else {
-                    t("기기 연결을 중단했습니다.", "Device connection cancelled.").to_owned()
-                }
-            })?;
-            Ok((message, Next::Home))
-        },
-    );
-    Ok(())
+            )
+        } else {
+            t("기기 연결을 중단했습니다.", "Device connection cancelled.").to_owned()
+        }
+    })?;
+    Ok(message)
 }
 
 pub(super) fn reset(h: HWND) {

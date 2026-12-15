@@ -6,7 +6,7 @@ The [MIT license](LICENSE) covers this project's original software. Upstream pro
 
 The portable Windows package includes the Microsoft Edge WebView2 SDK components from [Microsoft.Web.WebView2 1.0.4370.26](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4370.26). The [license](licenses/WebView2/LICENSE.txt) and [notices](licenses/WebView2/NOTICE.txt) accompany the package. The installed WebView2 Runtime is a separate prerequisite.
 
-The Linux server image includes Node.js, Bun, OpenCodex, Caveman and the Pod's Codex CLI. The native clients use the user's existing installations of Codex or Claude. Updating a host CLI is a separate maintenance operation.
+The server image includes Node.js, Bun, OpenCodex, Caveman and the Pod's Codex CLI. The full Quick Setup ZIP also includes the unmodified OpenAI Codex platform archives for x64 Windows and Linux. These retain their bundled notices. Host CLI updates are independent of the server image.
 
 | Component | Packaged version and source | Upstream text |
 | --- | --- | --- |
@@ -14,6 +14,7 @@ The Linux server image includes Node.js, Bun, OpenCodex, Caveman and the Pod's C
 | Caveman CLI | [@caveman-ai/cli 5.1.0](https://www.npmjs.com/package/@caveman-ai/cli/v/5.1.0) | [Apache 2.0](licenses/v2/Caveman-CLI-5.1.0/LICENSE) and [NOTICE](licenses/v2/Caveman-CLI-5.1.0/NOTICE) |
 | Caveman binaries | [bin-v5.1.0 release](https://github.com/JuliusBrussee/caveman/releases/tag/bin-v5.1.0) | [Licensing guide](licenses/Caveman-bin-v5.1.0/LICENSING.md), [notices](licenses/Caveman-bin-v5.1.0/NOTICE), [binary manifest](licenses/Caveman-bin-v5.1.0/bin-manifest.json) and extracted Go dependency notices in the same directory |
 | Pod Codex CLI | [@openai/codex 0.177.3](https://github.com/openai/codex/tree/rust-v0.177.3) | [Apache 2.0](licenses/v2/Codex-0.177.3/LICENSE) and [NOTICE](licenses/v2/Codex-0.177.3/NOTICE) |
+| Device Codex CLI | [@openai/codex 0.177.4](https://github.com/openai/codex/tree/rust-v0.177.4) | [Apache 2.0](licenses/v2/Codex-0.177.4/LICENSE) and [NOTICE](licenses/v2/Codex-0.177.4/NOTICE) |
 | Bun | [1.4.4](https://github.com/oven-sh/bun/tree/bun-v1.4.4) | [MIT and linked components, including WebKit and JavaScriptCore](licenses/v2/Bun-1.4.4/LICENSE.md) |
 | Node.js | [24.22.3](https://github.com/nodejs/node/tree/v24.22.3) | [Node.js and bundled components](licenses/v2/Node-24.22.3/LICENSE) |
 

@@ -353,6 +353,8 @@ fn snapshot(h: HWND) -> Value {
     json!({
         "page":page,"ko":t("ko","en")=="ko","version":env!("CARGO_PKG_VERSION"),"busy":BUSY.load(Ordering::Relaxed),
         "bundle":crate::image::TAG,"oauth":oauth::phase(),
+        "deviceOAuth":oauth::device(),"windowsSigned":win_cli::signed(),"windowsVersion":win_cli::current_version(),
+        "firstSetup":setup::first_available(),"setupStage":quick::phase(),
         "deployment":if page==NETWORK_PAGE {lan::deployment_note()}else{None},
         "outbound":if matches!(page,NETWORK_PAGE|OUTBOUND_PAGE){lan::external_status(h)}else{None},
         "failed":FAILED.load(Ordering::Relaxed),"fields":props,"disabled":disabled,"checked":flags,"profile":profile,
@@ -390,10 +392,11 @@ fn permitted(page: i32, cmd: i32) -> bool {
         LANG | RELEASES | LOCAL | SAVED | CLIENTS | APPS | TO_MODELS | POD_HUB | REMOTE | PODS
         | ADD_PROFILE | WEB_OPEN => true,
         _ => match page {
-            CONNECT => matches!(cmd, PICK | IMPORT | TO_SETUP | RESUME_SETUP),
+            CONNECT => matches!(cmd, PICK | IMPORT | TO_SETUP | RESUME_SETUP | WINDOWS_LOGIN),
             DASH => matches!(
                 cmd,
                 APPLY_CODEX
+                    | WINDOWS_LOGIN
                     | RESTORE
                     | COMPRESS
                     | LIVE_ACTIVE
@@ -405,6 +408,7 @@ fn permitted(page: i32, cmd: i32) -> bool {
             CLIENTS => matches!(
                 cmd,
                 SCAN | PC_PROBE
+                    | PC_LOGIN
                     | PC_STATUS
                     | PC_SYNC
                     | PC_UPDATE
@@ -426,13 +430,14 @@ fn permitted(page: i32, cmd: i32) -> bool {
                     | RESTORE
                     | RECONNECT
                     | WINDOWS_UPDATE
+                    | WINDOWS_LOGIN
                     | WINDOWS_CLI
                     | RESTART
                     | STARTUP
                     | DASHBOARD_SYNC
             ),
             REMOTE => matches!(cmd, SSH_CONNECT | RESUME_SETUP),
-            PREPARE => matches!(cmd, PREP_INSTALL | RECHECK | EDIT_TARGET),
+            PREPARE => matches!(cmd, PREP_INSTALL | RECHECK | EDIT_TARGET | QUICK_FIRST),
             PODS => matches!(
                 cmd,
                 PICK_POD | 211 | 213
@@ -441,11 +446,12 @@ fn permitted(page: i32, cmd: i32) -> bool {
                         | TO_ACCESS
                         | TO_ISSUE
                         | TO_NETWORK
+                        | QUICK_EXISTING
                         | REFRESH_PODS
                         | TO_DELETE
                         | CHANGE_SERVER
             ),
-            NEW_POD => matches!(cmd, BACK_NEW | REFRESH_NEW | 212),
+            NEW_POD => matches!(cmd, BACK_NEW | REFRESH_NEW | 212 | QUICK_NEW),
             NETWORK_PAGE => matches!(
                 cmd,
                 NET_BACK
@@ -497,12 +503,13 @@ fn permitted_input(cmd: i32, id: i32) -> bool {
         APPLY => id == INCLUDE_CLAUDE,
         RESTART => matches!(id, CODEX | CLAUDE),
         WINDOWS_UPDATE => id == WINDOWS_VERSION,
+        PC_LOGIN => id == PC_TARGET,
         PC_INSTALL | PC_STATUS | PC_UPDATE | PC_SYNC | PC_PROBE | PC_APPLY | PC_RESTORE
         | PC_DIRECT | PC_COMPRESS => matches!(id, PC_TARGET | PC_VERSION | PC_MODEL),
         MODEL_SAVE | MODEL_PUSH => matches!(id, CHOOSE_MODEL | MODEL_AUTO),
         SSH_CONNECT => id == DEST,
         PICK_POD => id == POD,
-        212 => matches!(
+        212 | QUICK_NEW => matches!(
             id,
             POD_NAME | BIND | GATEWAY_PORT | ADMIN_PORT | INSTALL_IMAGE | PORT_FALLBACK | FORWARD
         ),
@@ -637,7 +644,17 @@ fn handle(h: HWND, m: &Value) -> Result<()> {
         enable(h, cmd, setup::deletion_confirmed(h))
     }
     ensure!(
-        unsafe { IsWindowEnabled(item(h, cmd)) } != 0,
+        unsafe {
+            IsWindowEnabled(item(
+                h,
+                match cmd {
+                    QUICK_FIRST => PREP_INSTALL,
+                    QUICK_NEW => 212,
+                    QUICK_EXISTING => TO_NETWORK,
+                    _ => cmd,
+                },
+            ))
+        } != 0,
         "{}",
         t(
             "이 작업을 실행할 수 없습니다. 연결 상태를 확인하세요.",
@@ -766,6 +783,10 @@ pub(super) fn integration(h: HWND) -> Result<()> {
     }
     assert_eq!(PAGE.load(Ordering::Relaxed), CONNECT);
     assert_eq!(js("document.querySelectorAll('.choice').length")?, 2);
+    assert_eq!(
+        js("!!document.querySelector('[data-action=\"585\"]')")?,
+        true
+    );
     set(h, SHARED_KEY, "fixture-private-value");
     set(h, PASSWORD, "fixture-private-value");
     assert!(!snapshot(h).to_string().contains("fixture-private-value"));
@@ -871,6 +892,23 @@ mod tests {
             assert!(!source_is_local(origin))
         }
         assert!(!permitted(CONNECT, DELETE_CONFIRM));
+        assert!(permitted(CONNECT, WINDOWS_LOGIN));
+        assert!(permitted(PREPARE, QUICK_FIRST) && !permitted(PODS, QUICK_FIRST));
+        assert!(permitted(NEW_POD, QUICK_NEW) && !permitted(CONNECT, QUICK_NEW));
+        assert!(permitted(PODS, QUICK_EXISTING) && !permitted(REMOTE, QUICK_EXISTING));
+        assert!(permitted(CLIENTS, PC_LOGIN) && !permitted(PODS, PC_LOGIN));
+        assert!(permitted_input(PC_LOGIN, PC_TARGET) && !permitted_input(PC_LOGIN, PC_VERSION));
+        for action in [
+            QUICK_FIRST,
+            QUICK_NEW,
+            QUICK_EXISTING,
+            WINDOWS_LOGIN,
+            PC_LOGIN,
+        ] {
+            assert!(!permitted_input(action, NET_CHECK_ADMIN));
+            assert!(!permitted_input(action, CALLBACK));
+            assert!(!permitted_input(action, PASSWORD));
+        }
         for action in [OUT_AUTO, OUT_AUTO_STOP] {
             assert!(!permitted(CONNECT, action));
             assert!(!permitted(NETWORK_PAGE, action));

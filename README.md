@@ -1,12 +1,14 @@
 # Caveman Personal
 
-**v2.0.0-alpha.6 · 프리릴리스**
+**v2.0.0-alpha.6-setup.1 · 로컬 시험판**
 
-[Windows 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.6/caveman-windows-x86_64.zip) · [릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.6)
+[빠른 연결과 기기별 Codex CLI 로그인·업데이트](docs/QUICK-SETUP.ko.md) · 전체 ZIP을 새 폴더에 풀고 **ControlRoom.exe**를 연다. **SSH로 내 서버 준비 → 접속 확인 → 설치하고 이 PC 연결**을 선택한다. 서버가 있으면 **이 PC 연결**을 선택한다. Windows·WSL·Linux x64의 첫 Codex CLI 설치는 동봉한 0.177.4를 사용하며 Node.js나 npm이 필요 없다.
+
+[기존 공개 Alpha.6 릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.6) · 공개 ZIP은 빠른 연결 추가 전 버전이다.
 
 [처음 설치, 개인 Pod 로그인, 공유 모델 연결과 동기화](docs/PERSONAL.md)
 
-Windows에서는 전체 ZIP을 새 폴더에 풀고 **ControlRoom.exe**를 연다. **내 기기**에서 이 PC와 원격 PC를 연결하고 **내 서버**에서 SSH 설치와 Pod 구성을 확인한다. 원본 OpenCodex가 공급자, 계정, 라우팅과 모델별 설정을 관리한다.
+**내 기기**에서 이 PC와 원격 PC를 연결한다. **기기 설정**에서 해당 기기의 CLI를 업데이트한다. 원본 OpenCodex가 공급자, 계정, 라우팅과 모델별 설정을 관리한다.
 
 ## 기존 OpenAI 호환 모델 서버 연결
 
@@ -24,7 +26,7 @@ Alpha.5 설치본에서 넘어올 때는 이전 폴더를 남겨 두고 새 제�
 
 **Pod 구성 및 업데이트 → 업데이트 확인 → 업데이트 및 복구 검토**에서 현재 로컬 모델과 계정 설정을 유지하며 이미지를 교체할 수 있습니다. 이전 이미지로 전환해도 이후 추가한 모델 연결은 유지됩니다. 데이터까지 되돌릴 때만 **전체 복원**을 사용하세요. [연결 유지와 복구 방법](docs/KEEP-CONNECTIONS.ko.md)
 
-**내 Pod → 연결 검사 → Pod 외부 통신**에서 **허용 및 자동 갱신**을 선택하면 Linux가 승인 범위 안에서 이 Pod의 IP·MAC과 대상 도메인의 주소 변경을 확인합니다. PC 접속 권한과 웹 포트는 그대로 유지합니다. [자동 갱신과 해제 방법](docs/POD-CONNECTIVITY.ko.md)
+빠른 연결은 필요한 경우 지원되는 Linux UFW 규칙을 함께 설정합니다. **내 서버 선택 → 서버 유지보수 → 연결 검사**에서 이 PC의 접속과 해당 Pod의 외부 통신을 확인할 수 있습니다. [자동 갱신과 해제 방법](docs/POD-CONNECTIVITY.ko.md)
 
 ## 이전 버전에서 중지된 Pod
 
@@ -36,7 +38,7 @@ Alpha.5 설치본에서 넘어올 때는 이전 폴더를 남겨 두고 새 제�
 
 ## 여러 사람이 한 서버를 쓸 때
 
-**일반 포트**를 비우면 18787부터, **웹 자동**을 누르면 18801부터 빈 번호를 고릅니다. 웹 포트를 비워 두면 웹 화면은 열리지 않습니다. **충돌 시 자동 변경**을 켜고 설치를 승인하면 입력한 번호가 사용 중일 때만 다른 번호를 선택합니다. 번호를 고정하려면 이 옵션을 끄세요.
+새 Pod는 일반 포트를 18787부터, 웹 포트를 18801부터 자동 배정합니다. **개인 서버 만들기 → 고급 설정**에서 웹을 끄거나 특정 번호를 지정할 수 있습니다. 고정 번호가 필요하면 **포트가 사용 중이면 다른 번호 선택**을 끄세요.
 
 기존 서비스가 쓰는 8080·8443을 비울 필요가 없습니다. 설치 후 **내 Pod → 연결 검사**에서 실제 일반·웹 포트를 확인하세요. 공유 서버에서는 각 사용자가 자신의 SSH 계정으로 접속합니다.
 

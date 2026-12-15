@@ -45,6 +45,7 @@ mod oauth;
 use models::*;
 mod pc;
 mod pod;
+mod quick;
 use pod::*;
 mod setup;
 mod surface;
@@ -216,6 +217,11 @@ const OUT_BACK: i32 = 511;
 const OUT_RETRY: i32 = 512;
 const OUT_AUTO: i32 = 581;
 const OUT_AUTO_STOP: i32 = 582;
+const QUICK_NEW: i32 = 583;
+const QUICK_EXISTING: i32 = 584;
+const WINDOWS_LOGIN: i32 = 585;
+const PC_LOGIN: i32 = 586;
+const QUICK_FIRST: i32 = 587;
 const LIVE_ACTIVE: i32 = 513;
 const TO_NETWORK: i32 = 472;
 const NET_PATH: i32 = 473;
@@ -273,6 +279,7 @@ const DOWNLOAD: i32 = 324;
 const ISSUE_MORE: i32 = 325;
 
 enum Next {
+    Quick(Box<quick::ResultPage>),
     ModelGroup(models::Snapshot),
     PodSummary(String),
     ToolReady,
@@ -747,6 +754,7 @@ fn finished(h: HWND) {
     match result {
         Ok((notice, step)) => {
             match step {
+                Next::Quick(outcome) => quick::present(h, *outcome),
                 Next::ModelGroup(snapshot) => models::render(h, Some(snapshot)),
                 Next::PodSummary(value) => set(h, HUB_STATE, &value),
                 Next::ToolReady => {
@@ -788,7 +796,6 @@ fn apply_active(codex_only: bool) -> Result<String> {
         "활성 프로필을 읽지 못했습니다. 저장된 연결과 Windows 자격 증명을 확인하세요.",
         "Cannot read the active profile. Check saved connections and Windows credentials.",
     ))?;
-    let original = p.port;
     reconnect()?;
     let models = client::sync(&p).context(t(
         "모델 목록 동기화에 실패했습니다. 서버 연결과 장치 권한을 확인하세요.",
@@ -828,27 +835,27 @@ fn apply_active(codex_only: bool) -> Result<String> {
         client::apply(&p)?;
     }
     reconnect()?;
-    let port_note = if p.port == original {
-        format!("127.0.0.1:{}", p.port)
+    let apps = if codex_only {
+        "Codex"
     } else {
-        format!(
-            "{} {original} → {}",
-            t("로컬 포트 자동 변경", "Local port changed"),
-            p.port
-        )
+        "Codex · Claude"
     };
     Ok(format!(
-        "{}  ·  {models} {}  ·  {port_note}\r\n{}",
-        p.name,
-        t("개 모델", "models"),
-        t(
-            "앱별 설정에서 다시 열 앱을 선택하세요.",
-            "Select apps to restart when ready."
-        )
+        "{apps} {}  ·  {models} {}",
+        t("연결 완료", "connected"),
+        t("개 모델", "models")
     ))
 }
 
 fn switch(codex_only: bool, operation: impl FnOnce() -> Result<client::Profile>) -> Result<String> {
+    // A missing CLI or broken package must not disconnect a working profile.
+    win_cli::prepare()?;
+    switch_prepared(codex_only, operation)
+}
+fn switch_prepared(
+    codex_only: bool,
+    operation: impl FnOnce() -> Result<client::Profile>,
+) -> Result<String> {
     let previous = if client::is_applied()? {
         Some((client::load()?, client::managed_codex_only()?))
     } else {
@@ -1123,6 +1130,7 @@ fn action(h: HWND, id: i32) -> Result<()> {
         return Ok(());
     }
     match id {
+        QUICK_NEW | QUICK_EXISTING | QUICK_FIRST => quick::begin(h, id)?,
         POD_HUB | SHOW_COMPONENTS | HUB_LOGIN | HUB_MAIN_LOGIN | HUB_DEVICE | HUB_POOL
         | HUB_LOGOUT | HUB_UPDATE | HUB_SHARED | HUB_TEST | HUB_UPGRADE | SHARED_TEST
         | SHARED_ADD | SHARED_BACK | SHARED_OPEN | HUB_BACK | SHARED_HTTP | SHARED_RESPONSES => {
@@ -1138,6 +1146,10 @@ fn action(h: HWND, id: i32) -> Result<()> {
         TO_PERSONAL => show_page(h, PERSONAL),
         WEB_OPEN => open_admin(h, false)?,
         WINDOWS_CLI | WINDOWS_UPDATE => win_cli::action(h, id == WINDOWS_UPDATE)?,
+        WINDOWS_LOGIN => {
+            let owner = h as usize;
+            job(h, move || oauth::windows_login(owner));
+        }
         DASHBOARD_SYNC => job(h, || {
             let p = client::load()?;
             if !client::is_applied()? {
@@ -1165,7 +1177,10 @@ fn action(h: HWND, id: i32) -> Result<()> {
         APPLY_CODEX => task(
             h,
             t("Codex에 연결 중입니다.", "Connecting Codex."),
-            || Ok((apply_active(true)?, Next::Stay)),
+            || {
+                win_cli::prepare()?;
+                Ok((apply_active(true)?, Next::Stay))
+            },
         ),
         ADD_PROFILE | ADD_SAVED => show_page(h, CONNECT),
         TO_APPS => show_page(h, APPS),
@@ -1184,7 +1199,7 @@ fn action(h: HWND, id: i32) -> Result<()> {
         | BACK_ACCESS | DOWNLOAD | ISSUE_MORE | TO_DELETE | DELETE_CANCEL | DELETE_CONFIRM => {
             setup::handle(h, id)?
         }
-        SCAN..=PC_DIRECT | PC_PROBE => pc::action(h, id)?,
+        SCAN..=PC_DIRECT | PC_PROBE | PC_LOGIN => pc::action(h, id)?,
         RELEASES => open_browser(
             h,
             "https://github.com/CodeKi0303/caveman-opencodex-stack/releases",
@@ -1302,8 +1317,8 @@ fn action(h: HWND, id: i32) -> Result<()> {
                             "Codex · Claude"
                         };
                         let label = t(
-                            "기존 연결이 있다면 원래 설정을 복원한 뒤 이 PC를 연결할까요?",
-                            "Restore any previous connection and connect this PC?",
+                            "Codex CLI가 없으면 설치하고 이 PC를 연결할까요? 기존 연결은 전환됩니다.",
+                            "Install Codex CLI if needed and connect this PC? This replaces the current connection.",
                         );
                         if !confirm(
                             owner as HWND,
@@ -1339,7 +1354,7 @@ fn action(h: HWND, id: i32) -> Result<()> {
                         }
                     });
                     match result {
-                        Ok(message) => Ok((message, Next::Home)),
+                        Ok(message) => Ok((quick::finish_login(owner, message), Next::Home)),
                         Err(e) => {
                             let reason = e.to_string();
                             if imported && codex_only {
@@ -1453,7 +1468,10 @@ fn action(h: HWND, id: i32) -> Result<()> {
                 task(
                     h,
                     t("연결을 적용하고 있습니다.", "Applying app settings."),
-                    move || Ok((apply_active(!include)?, Next::Home)),
+                    move || {
+                        win_cli::prepare()?;
+                        Ok((apply_active(!include)?, Next::Home))
+                    },
                 );
             }
         }
@@ -1605,6 +1623,15 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             status_line(h);
             surface::push(h, false);
         }
+        quick::CHANGED => {
+            if BUSY.load(Ordering::Relaxed)
+                && oauth::phase() == 0
+                && let Some(text) = quick::progress()
+            {
+                feedback(h, text, false);
+                surface::push(h, true);
+            }
+        }
         oauth::CHANGED => {
             if BUSY.load(Ordering::Relaxed)
                 && let Some(note) = oauth::progress()
@@ -1698,6 +1725,13 @@ pub fn run() {
         .skip(1)
         .any(|arg| arg == "--server-setup");
     show_page(h, if setup_server { REMOTE } else { LOCAL });
+    // Do not block startup or open WSL/SSH to discover sign-in. Only inspect
+    // a locally installed CLI, and never start a login here.
+    std::thread::spawn(|| {
+        if let Ok(bin) = win_cli::diagnostic_binary() {
+            let _ = win_cli::login_status(&bin);
+        }
+    });
     let modern = if std::env::args_os().skip(1).any(|x| x == "--classic") {
         false
     } else if surface::start(h).is_ok() {

@@ -647,19 +647,17 @@ impl Form {
             LEFT,
             264,
             FULL,
-            t(
-                "Windows Codex CLI · 사용자 npm 설치",
-                "Windows Codex CLI · user npm installation",
-            ),
+            t("Windows Codex CLI", "Windows Codex CLI"),
         );
         self.edit(
             WINDOWS_VERSION,
             LEFT,
             298,
-            241,
+            148,
             t("빈칸은 최신 안정 버전", "Blank for latest stable"),
         );
-        self.button(WINDOWS_CLI, 484, 295, 160, t("버전 확인", "CLI version"));
+        self.button(WINDOWS_CLI, 392, 295, 102, t("버전 확인", "Version"));
+        self.button(WINDOWS_LOGIN, 506, 295, 138, t("CLI 로그인", "CLI sign in"));
         self.button(
             WINDOWS_UPDATE,
             656,
@@ -1294,16 +1292,17 @@ impl Form {
             PC_COMPRESS,
             LEFT,
             441,
-            318,
+            199,
             t("압축 켜기", "Enable compression"),
         );
         self.button(
             PC_DIRECT,
-            562,
+            443,
             441,
-            318,
+            215,
             t("압축 끄기", "Disable compression"),
         );
+        self.button(PC_LOGIN, 670, 441, 210, t("CLI 로그인", "CLI sign in"));
     }
 }
 fn nav_for(page: i32) -> i32 {

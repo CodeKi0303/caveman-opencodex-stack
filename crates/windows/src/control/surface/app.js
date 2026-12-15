@@ -247,12 +247,9 @@
           () => send(8),
         ),
       ),
-      hint(
-        t(
-          '기존 연결이 있는 PC에서는 이 단계를 건너뜁니다.',
-          'This step is skipped on a PC with an active connection.',
-        ),
-      ),
+      s.windowsSigned === true
+        ? status(t('Codex CLI 로그인됨', 'Codex CLI signed in'))
+        : buttons(act(t('Codex CLI 설치·로그인', 'Install / sign in to Codex CLI'), 585, 'link')),
     );
     if (s.profiles.length)
       append(m, buttons(act(t('저장된 연결 선택', 'Choose a saved connection'), 18, 'link')));
@@ -268,17 +265,10 @@
       ),
       input(t('파일 암호', 'File password'), 103, t('설정한 경우에만 입력', 'Only if set'), '', 'password'),
       check(t('Claude도 함께 연결', 'Also connect Claude'), 456, false),
-      box(
-        t('Codex 연결', 'Connect Codex'),
-        t(
-          '이 PC에서 선택한 앱의 설정을 백업하고 변경합니다. 앱 인증 전달 방식은 별도로 확인합니다.',
-          'Selected app settings are backed up first. Forwarding credentials requires separate confirmation.',
-        ),
-      ),
       buttons(
         back(() => (s.profile ? send(18) : show(''))),
         act(
-          t('연결할 서버 확인…', 'Review connection…'),
+          t('이 PC 연결', 'Connect this PC'),
           104,
           'main',
           () => ({ 102: field(102), 103: secret(103), 456: !tick(456) }),
@@ -399,16 +389,20 @@
       row(
         'Codex CLI',
         localPC
-          ? t('Windows의 기존 설치 경로를 확인합니다.', 'Check the current Windows CLI.')
+          ? s.windowsVersion ||
+              t('Windows의 기존 설치 경로를 확인합니다.', 'Check the current Windows CLI.')
           : remote()?.version || t('선택한 기기에서만 실행합니다.', 'Only on this device.'),
         localPC
           ? act(t('버전 확인', 'Check version'), 489, '', () => ({}), 'tools')
           : act(t('상태 확인', 'Check status'), 303, '', () => ({ 302: target }), 'tools'),
       ),
-      input(
-        t('설치할 버전', 'Version'),
-        localPC ? 488 : 305,
-        t('빈칸은 최신 안정 버전', 'Blank for the latest stable version'),
+      section(
+        t('특정 버전 선택', 'Choose a specific version'),
+        input(
+          t('설치할 버전', 'Version'),
+          localPC ? 488 : 305,
+          t('빈칸은 최신 안정 버전', 'Blank for the latest stable version'),
+        ),
       ),
       buttons(
         localPC
@@ -525,11 +519,14 @@
         ),
         row(
           t('처음 연결', 'Initial connection'),
-          t(
-            '계정과 설치 상태를 확인하고 필요한 구성만 준비합니다.',
-            'Check this device and install what is needed.',
+          'Codex · Caveman',
+          act(
+            t('설치 및 연결', 'Install and link'),
+            306,
+            'link',
+            () => ({ 302: target, 305: '' }),
+            'remote',
           ),
-          btn(t('설치 및 연결', 'Install and link'), () => show('tools'), 'link'),
         ),
       );
     } else {
@@ -539,6 +536,7 @@
         else send(19);
       };
       const apps = other ? 'Codex' : p.claude ? 'Codex · Claude' : 'Codex';
+      const signed = other ? d?.cli_signed : s.windowsSigned;
       append(
         m,
         row(
@@ -557,6 +555,36 @@
           buttons(act(field(120) || t('다시 확인', 'Check again'), 120, 'main')),
         );
       }
+      append(
+        m,
+        row(
+          t('기기 Codex CLI', 'Device Codex CLI'),
+          [
+            other ? labelOf(target) : t('이 Windows PC', 'This Windows PC'),
+            other ? d?.version : s.windowsVersion,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          signed === true
+            ? status(t('로그인됨', 'Signed in'))
+            : act(
+                t('Codex CLI 로그인', 'Sign in to Codex CLI'),
+                other ? 586 : 585,
+                p.mode === 'forward' ? 'main' : 'link',
+                () => (other ? { 302: target } : {}),
+                other ? 'remote' : '',
+              ),
+        ),
+      );
+      if (!other && p.mode === 'server' && applied)
+        append(
+          m,
+          row(
+            t('Pod 계정', 'Pod account'),
+            t('OpenCodex 계정 풀', 'OpenCodex account pool'),
+            act(t('Pod 로그인', 'Pod sign-in'), 530, 'link', () => ({}), 'login'),
+          ),
+        );
       if (applied) {
         append(
           m,
@@ -744,16 +772,12 @@
             choices[0],
           )
         : suggest(t('SSH 별칭 또는 접속 주소', 'SSH host or alias'), 302, 'user@host', '', s.aliases),
-      input(
-        t('Codex CLI 버전 · 선택', 'Codex CLI version · optional'),
-        305,
-        t('빈칸은 최신 안정 버전', 'Latest stable by default'),
-      ),
-      box(
-        t('연결할 앱 · Codex', 'App · Codex'),
-        t(
-          '대상 계정에서 설치와 기존 연결을 확인합니다. 다른 기기는 유지됩니다.',
-          'Check the selected account and preserve your other devices.',
+      section(
+        t('고급 설정', 'Advanced settings'),
+        input(
+          t('Codex CLI 버전 · 선택', 'Codex CLI version · optional'),
+          305,
+          t('기존 또는 동봉 버전', 'Installed or bundled version'),
         ),
       ),
     );
@@ -1099,6 +1123,29 @@
     );
   }
   function prepare(m) {
+    if (s.firstSetup) {
+      append(
+        m,
+        head(field(201), t('내 서버 준비', 'Set up my server')),
+        row(t('SSH 연결', 'SSH connection'), field(229), status(t('연결됨', 'Connected'))),
+        section(
+          t('고급 설정', 'Advanced settings'),
+          div('', hint(field(230)), buttons(act(t('설치 도구만 준비', 'Prepare tools only'), 231))),
+        ),
+        buttons(
+          act(t('이전', 'Back'), 232, 'flat'),
+          act(
+            t('설치하고 이 PC 연결', 'Install and connect this PC'),
+            587,
+            'main',
+            () => ({}),
+            '',
+            disabled(231),
+          ),
+        ),
+      );
+      return;
+    }
     append(
       m,
       steps(2, t('설치 환경 확인', 'Check requirements')),
@@ -1143,10 +1190,10 @@
       append(
         m,
         buttons(
-          act(t('연결 파일 발급', 'Issue file'), 235),
+          act(t('연결 파일 발급', 'Issue file'), 235, 'flat'),
           act(t('구성 및 로그인', 'Pod & login'), 530),
           d.active
-            ? act(t('연결 검사', 'Check connection'), 472, 'main')
+            ? act(t('이 PC 연결', 'Connect this PC'), 584, 'main', () => ({}), '', disabled(472))
             : act(t('시작', 'Start'), 213, 'main'),
         ),
         section(
@@ -1162,6 +1209,7 @@
               act(t('상태 확인', 'Status'), 211, 'link'),
             ),
             inline(
+              act(t('연결 검사', 'Check connection'), 472),
               act(t('시작', 'Start'), 213),
               act(t('중지…', 'Stop…'), 214),
               act(t('다시 시작…', 'Restart…'), 215),
@@ -1190,94 +1238,114 @@
   }
   function createPod(m) {
     const ip = field(203);
-    const web = check(
-      t(
-        'OpenCodex 웹 화면 사용 · 별도 포트 자동 선택',
-        'Enable the original dashboard · auto-assign a web port',
-      ),
-      2250,
-      !!field(225),
-    );
+    const names = new Set(s.pods.map((p) => p.name));
+    let suggested = 'opencodex';
+    for (let n = 2; names.has(suggested); n++) suggested = 'opencodex' + n;
+    const web = check(t('OpenCodex 웹 화면 사용', 'Enable OpenCodex dashboard'), 2250, true);
     const webPort = input(
       t('웹 포트', 'Web port'),
       225,
       t('자동 선택', 'Automatic'),
-      field(225) === '자동' ? '' : field(225),
+      field(225) === '자동' || field(225) === 'auto' ? '' : field(225),
     );
-    webPort.hidden = !field(225);
     web.querySelector('input').addEventListener('change', (e) => {
       webPort.hidden = !e.target.checked;
     });
+    const address = input(t('서버 LAN IP', 'LAN address'), 203, '192.168.1.20', ip);
+    const fields = () => ({
+      240: value(240) || suggested,
+      203: value(203),
+      514: value(514) || 'auto',
+      225: tick(2250) ? value(225) || 'auto' : '',
+      517: tick(517),
+      241: value(241),
+      204: value(204) === 'device',
+    });
     append(
       m,
-      steps(3, t('설치할 내용 확인', 'Review Pod installation')),
-      hint(field(229)),
-      div(
-        'fields room',
-        input(t('서버 이름', 'Pod name'), 240, 'opencodex', field(240) || 'opencodex'),
-        input(t('서버 LAN IP', 'LAN address'), 203, '192.168.1.20', ip),
-      ),
-      section(
-        t('함께 설치 · OpenCodex, Caveman, Codex CLI', 'Included · OpenCodex, Caveman, Codex CLI'),
-        bundle(),
-      ),
-      select(
-        t('OpenAI 인증 위치', 'OpenAI authentication'),
-        204,
-        [
-          ['server', t('개인 Pod의 OpenAI 계정 풀 사용', 'OpenAI account pool on my Pod')],
-          ['device', t('각 기기의 앱 인증 전달', 'Forward app credentials')],
-        ],
-        flag(204) ? 'device' : 'server',
-      ),
-      row(
-        t('Codex 공급자', 'Codex provider'),
-        t('Pod와 기기에서 동일하게 사용', 'Use on Pod and devices'),
-        'OpenAI · openai',
-      ),
-      row(
-        t('설치 후 연결 검사', 'After installation'),
-        t(
-          'PC에서 Pod까지, Pod에서 OpenAI까지 차례로 확인합니다. 방화벽 변경은 검토 후 승인하세요.',
-          'Check PC to Pod, then Pod to OpenAI. Review any firewall change before approving.',
-        ),
-      ),
-      row(
-        t('일반 포트', 'Gateway port'),
-        t('사용 중인 번호는 건너뜁니다.', 'Skip busy ports.'),
-        field(514) || t('자동 선택', 'Automatic'),
-      ),
-      web,
+      head(field(201) || username(), t('개인 서버 만들기', 'Create a personal server')),
+      input(t('서버 이름', 'Pod name'), 240, suggested, field(240) || suggested),
+      !ip ? address : null,
       section(
         t('고급 설정', 'Advanced settings'),
         div(
           '',
+          select(
+            t('OpenAI 인증 위치', 'OpenAI authentication'),
+            204,
+            [
+              ['server', t('개인 Pod의 계정 풀', 'Account pool in my Pod')],
+              ['device', t('기기별 Codex 로그인 전달', 'Forward sign-in from each device')],
+            ],
+            flag(204) ? 'device' : 'server',
+          ),
+          ip ? address : null,
+          web,
           div(
             'fields room',
-            input(t('일반 포트', 'Gateway port'), 514, t('자동 선택', 'Automatic'), field(514)),
+            input(
+              t('일반 포트', 'Gateway port'),
+              514,
+              t('자동 선택', 'Automatic'),
+              field(514) === 'auto' ? '' : field(514),
+            ),
             webPort,
           ),
-          check(t('포트 충돌 시 빈 번호로 변경', 'Choose another port if busy'), 517, flag(517)),
-          input(
-            t('사용자 지정 이미지', 'Custom image'),
-            241,
-            t('비우면 동봉 이미지 사용', 'Leave blank to use the bundled image'),
-            field(241),
-          ),
+          check(t('포트가 사용 중이면 다른 번호 선택', 'Choose a free port if busy'), 517, true),
+          input(t('서버 이미지', 'Server image'), 241, t('동봉 이미지', 'Bundled image'), field(241)),
+          section(t('설치 버전', 'Bundled versions'), bundle()),
+          buttons(act(t('서버만 설치…', 'Install server only…'), 212, '', fields)),
         ),
       ),
       buttons(
         act(t('이전', 'Back'), 242, 'flat'),
-        act(t('목록 다시 확인', 'Check list'), 246),
-        act(t('설치 및 시작', 'Install and start'), 212, 'main', () => ({
-          240: value(240),
-          203: value(203),
-          514: value(514),
-          225: tick(2250) ? value(225) || 'auto' : '',
-          517: tick(517),
-          241: value(241),
-          204: value(204) === 'device',
-        })),
+        act(
+          t('설치하고 이 PC 연결', 'Install and connect this PC'),
+          583,
+          'main',
+          fields,
+          '',
+          disabled(212),
+        ),
+      ),
+    );
+  }
+  function setupProgress() {
+    const nstage = s.setupStage;
+    const m = n('main', 'single');
+    const titles = [
+      t('Codex CLI', 'Codex CLI'),
+      t('서버 준비', 'Server setup'),
+      t('Pod 확인', 'Pod check'),
+      t('연결 검사', 'Connection check'),
+      t('모델 동기화', 'Sync models'),
+    ];
+    append(
+      m,
+      head(t('자동 설정', 'Automatic setup'), field(11) || titles[nstage - 1]),
+      div('steps', ...titles.map((_, i) => n('span', nstage > i ? 'passed' : ''))),
+    );
+    const list = div('compact');
+    titles.forEach((title, i) =>
+      list.append(
+        row(
+          title,
+          '',
+          i + 1 < nstage
+            ? status(t('완료', 'Done'))
+            : i + 1 === nstage
+              ? status(t('진행 중', 'Running'))
+              : hint(t('대기', 'Waiting')),
+        ),
+      ),
+    );
+    m.append(list);
+    root.replaceChildren(
+      div(
+        'window',
+        n('header', 'top', div('brand inline', n('span', 'monogram', 'C'), 'Caveman')),
+        m,
+        footer(),
       ),
     );
   }
@@ -1864,18 +1932,22 @@
     const m = n('main', 'single');
     append(
       m,
-      head(username(), heading),
+      head(s.deviceOAuth ? t('기기 로그인', 'Device sign-in') : username(), heading),
       div('steps', ...[1, 2, 3].map((i) => n('span', phase >= i ? 'passed' : ''))),
       box(
-        pending?.cmd === 577
-          ? t('Pod 기본 계정', 'Pod main account')
-          : t('OpenCodex 계정 풀', 'OpenCodex account pool'),
+        s.deviceOAuth
+          ? s.deviceOAuth === 2
+            ? labelOf(target) + ' · Codex CLI'
+            : t('이 PC · Codex CLI', 'This PC · Codex CLI')
+          : pending?.cmd === 577
+            ? t('Pod 기본 계정', 'Pod main account')
+            : t('OpenCodex 계정 풀', 'OpenCodex account pool'),
         field(11),
       ),
       hint(
         t(
-          '로그인에 쓰는 이 PC의 포트는 1455입니다. 승인 후 자동으로 닫힙니다.',
-          'Local sign-in uses port 1455 only during authorization.',
+          '브라우저에서 승인을 마치면 이 창이 자동으로 갱신됩니다.',
+          'This window updates after you finish signing in through your browser.',
         ),
       ),
     );
@@ -2390,6 +2462,10 @@
         browserWait();
         return;
       }
+      if (s.setupStage) {
+        setupProgress();
+        return;
+      }
       const footerArea = root.querySelector('.foot');
       if (footerArea) {
         footerArea.replaceWith(footer());
@@ -2410,6 +2486,8 @@
       } else {
         sub = current.next || '';
         if (s.page !== before && ![7, 12, 19, 101, 124, 126, 324].includes(cmd)) sub = '';
+        if (cmd === 530 && current.next === 'login' && s.page === 530 && !s.upgrade && !pod()?.forward)
+          sub = 'login';
         if (
           !wasBusy &&
           before === s.page &&

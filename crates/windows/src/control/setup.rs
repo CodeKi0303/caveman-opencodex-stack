@@ -122,6 +122,29 @@ pub(super) fn selected(h: HWND) -> Result<Target> {
         ))
 }
 
+pub(super) fn first_target(h: HWND) -> Result<Target> {
+    let host = address(h)?;
+    CHECKED
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|c| {
+            c.state.supported
+                && !c.state.ready
+                && c.target.host == host
+                && !c.target.owner.is_empty()
+        })
+        .map(|c| c.target.clone())
+        .context(t("접속을 다시 확인하세요.", "Check the SSH target again."))
+}
+pub(super) fn first_available() -> bool {
+    CHECKED
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|c| c.state.supported && !c.state.ready)
+}
+
 pub(super) fn route(h: HWND, requested: i32) {
     if requested == ISSUE_PAGE && FILE.lock().unwrap().is_some() {
         show_page(h, TRANSFER);

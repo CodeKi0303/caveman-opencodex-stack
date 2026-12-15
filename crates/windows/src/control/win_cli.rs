@@ -1,7 +1,21 @@
-//! CLI-only updates through the installed Node.js distribution. The desktop
-//! package, its bundled CLI, PATH, other npm packages and user auth are separate.
+//! First use installs a private native CLI. Existing npm installations still
+//! use their own update flow. Never modify the Codex desktop package.
 use super::*;
 use std::{fs, os::windows::fs::MetadataExt, path::Path};
+pub(super) mod native_cli;
+static SIGNED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static CURRENT_VERSION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(super) fn current_version() -> Option<String> {
+    CURRENT_VERSION.lock().unwrap().clone()
+}
+
+fn remember(found: Option<&str>) {
+    *CURRENT_VERSION.lock().unwrap() = found.map(str::to_owned);
+    if found.is_none() {
+        SIGNED.store(0, Ordering::Release);
+    }
+}
 
 fn number(v: &str) -> Option<[u32; 3]> {
     if v.is_empty() || !pc::version_ok(v) {
@@ -33,7 +47,7 @@ fn prefix() -> Result<PathBuf> {
     ensure!(roaming.is_absolute(), "Invalid npm prefix");
     Ok(roaming.join("npm"))
 }
-pub(super) fn diagnostic_binary() -> Result<PathBuf> {
+fn npm_binary() -> Result<PathBuf> {
     let dir = prefix()?;
     checked_path(&dir)?;
     let pkg = dir.join("node_modules/@openai/codex");
@@ -63,6 +77,93 @@ pub(super) fn diagnostic_binary() -> Result<PathBuf> {
         }
     }
     anyhow::bail!("{missing}")
+}
+fn locate() -> Result<Option<(PathBuf, String)>> {
+    let found = detect()?;
+    remember(found.as_ref().map(|(_, version)| version.as_str()));
+    Ok(found)
+}
+
+fn detect() -> Result<Option<(PathBuf, String)>> {
+    if let Some(managed) = native_cli::installed(&native_cli::root()?)? {
+        return Ok(Some(managed));
+    }
+    if let Ok(bin) = npm_binary()
+        && let Ok(v) = native_cli::version(&bin)
+    {
+        return Ok(Some((bin, v)));
+    }
+    if let Some(user) = std::env::var_os("USERPROFILE") {
+        let bin = PathBuf::from(user).join(".local/bin/codex.exe");
+        if bin.is_absolute()
+            && bin.is_file()
+            && let Ok(v) = native_cli::version(&bin)
+        {
+            return Ok(Some((bin, v)));
+        }
+    }
+    Ok(None)
+}
+pub(super) fn diagnostic_binary() -> Result<PathBuf> {
+    locate()?.map(|x| x.0).context(t(
+        "Codex CLI 설치 및 연결을 실행하세요.",
+        "Install and connect the Codex CLI first.",
+    ))
+}
+pub(super) fn signed() -> Option<bool> {
+    match SIGNED.load(Ordering::Acquire) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+pub(super) fn session_command(bin: &Path) -> Command {
+    let mut cmd = program(bin);
+    if let Some(home) = std::env::var_os("CODEX_HOME") {
+        cmd.env("CODEX_HOME", home);
+    }
+    cmd.env_remove("BROWSER")
+        .env("RUST_LOG", "off")
+        .env("OTEL_SDK_DISABLED", "true")
+        .env("DO_NOT_TRACK", "1")
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+pub(super) fn login_status(bin: &Path) -> Result<Option<bool>> {
+    let mut child = session_command(bin).args(["login", "status"]).spawn()?;
+    let now = std::time::Instant::now();
+    let state = loop {
+        if let Some(status) = child.try_wait()? {
+            break match status.code() {
+                Some(0) => 2,
+                Some(1) => 1,
+                _ => 0,
+            };
+        }
+        if now.elapsed() > Duration::from_secs(15) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break 0;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    SIGNED.store(state, Ordering::Release);
+    Ok(signed())
+}
+pub(super) fn ensure_cli() -> Result<PathBuf> {
+    if let Some((bin, _)) = locate()? {
+        return Ok(bin);
+    }
+    let binary = native_cli::install(native_cli::VERSION)?;
+    remember(Some(native_cli::VERSION));
+    Ok(binary)
+}
+pub(super) fn prepare() -> Result<()> {
+    let bin = ensure_cli()?;
+    let _ = login_status(&bin);
+    Ok(())
 }
 fn program(node: &Path) -> Command {
     let mut cmd = Command::new(node);
@@ -240,24 +341,51 @@ pub(super) fn action(h: HWND, update: bool) -> Result<()> {
             &requested
         };
         let label = t(
-            "이 PC의 npm Codex CLI만 설치 또는 업데이트할까요? Codex 데스크톱과 WSL은 유지합니다.",
-            "Install or update this PC's npm Codex CLI? Codex Desktop and WSL will be preserved.",
+            "이 PC의 Codex CLI를 설치 또는 업데이트할까요? 새 설치는 사용자 PATH에 추가합니다.",
+            "Install or update Codex CLI on this PC? A new installation is added to your user PATH.",
         );
-        if !confirm(h, &format!("{label}\n\nCodex    {v}\n{}", dir.display())) {
+        if !confirm(h, &format!("{label}\n\nCodex    {v}")) {
             return Ok(());
         }
     }
     job(h, move || {
-        let version = if update {
-            Some(install(&dir, &requested)?)
+        let found = locate()?;
+        let prior = found.as_ref().map(|(_, v)| v.clone());
+        let choice = if !update {
+            found
+        } else if found.as_ref().is_some_and(|(f, _)| f.starts_with(&dir)) && node().is_ok() {
+            let version = install(&dir, &requested)?;
+            Some((npm_binary()?, version))
         } else {
-            read_version(&dir)?
+            // A manual "latest" request always resolves the registry tag.
+            // Only an automatic first setup uses our pinned offline payload.
+            let version = if requested.is_empty() {
+                native_cli::latest()?
+            } else {
+                requested
+            };
+            if let Some((_, prior)) = &found {
+                ensure!(number(prior) <= number(&version), "Codex downgrade refused");
+            }
+            Some((native_cli::install(&version)?, version))
         };
-        Ok(format!(
-            "Windows · npm Codex CLI    {}\r\n{}",
-            version.as_deref().unwrap_or(t("미설치", "Not installed")),
-            dir.display()
-        ))
+        if let Some((bin, v)) = choice {
+            remember(Some(&v));
+            let _ = login_status(&bin);
+            let message = match prior {
+                Some(old) if update && old != v => format!("{old} → {v}"),
+                Some(_) if update => format!("{v} · {}", t("이미 설치됨", "Already installed")),
+                None if update => format!("{v} · {}", t("설치 완료", "Installed")),
+                _ => format!("{v}\r\n{}", bin.display()),
+            };
+            Ok(format!("Windows · Codex CLI    {message}"))
+        } else {
+            Ok(t(
+                "Windows · Codex CLI 미설치",
+                "Windows · Codex CLI not installed",
+            )
+            .into())
+        }
     });
     Ok(())
 }

@@ -1,4 +1,4 @@
-//! One private browser session. Only the Pod holds the PKCE verifier and
+//! One private browser session. Only the selected Pod or CLI holds the PKCE verifier and
 //! credentials. Neither leg is a tunnel or a general-purpose HTTP proxy.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -18,6 +18,7 @@ use std::{
     time::Instant,
 };
 use zeroize::Zeroize;
+mod device;
 #[cfg(test)]
 mod tests;
 
@@ -32,12 +33,24 @@ const CALLBACK: &str = "http://localhost:1455/auth/callback";
 const IPV4_CALLBACK: &str = "http://127.0.0.1:1455/auth/callback";
 const AUTH: &str = "https://auth.openai.com/oauth/authorize?";
 const LIMIT: usize = 16 * 1024;
+static DEVICE: AtomicU8 = AtomicU8::new(0);
+pub(super) fn device() -> u8 {
+    DEVICE.load(Ordering::Acquire)
+}
 static PHASE: AtomicU8 = AtomicU8::new(IDLE);
 pub(super) fn phase() -> u8 {
     PHASE.load(Ordering::Acquire)
 }
 pub(super) fn progress() -> Option<&'static str> {
     match phase() {
+        PREPARE if device() != 0 => Some(t(
+            "기기의 Codex 설치와 로그인 상태를 확인합니다.",
+            "Checking Codex CLI and sign-in on this device.",
+        )),
+        EXCHANGE if device() != 0 => Some(t(
+            "기기에서 Codex CLI 로그인을 확인합니다.",
+            "Confirming Codex CLI sign-in on the device.",
+        )),
         PREPARE => Some(t(
             "선택한 Pod에서 Codex OAuth를 준비합니다.",
             "Preparing OAuth in the selected Pod.",
@@ -77,6 +90,7 @@ pub(super) fn cancel(h: usize) -> bool {
 struct Clear;
 impl Drop for Clear {
     fn drop(&mut self) {
+        DEVICE.store(0, Ordering::Release);
         PHASE.store(IDLE, Ordering::Release);
     }
 }
@@ -89,6 +103,18 @@ fn transition(h: usize, from: u8, to: u8) -> Result<()> {
 }
 fn problem(code: &str) -> &'static str {
     match code {
+        "transport" if device() != 0 => t(
+            "기기 로그인 연결이 끊겼습니다. 대상 기기와 SSH 또는 WSL 상태를 확인하세요.",
+            "The device login session ended. Check SSH or WSL.",
+        ),
+        "unconfirmed" if device() != 0 => t(
+            "기기의 Codex 로그인 상태를 확인하지 못했습니다.",
+            "Could not confirm device login.",
+        ),
+        "exchange" | "login_start" | "callback" if device() != 0 => t(
+            "기기 로그인을 마치지 못했습니다. 대상 기기의 네트워크와 로그인 포트를 확인하세요.",
+            "Check the selected device's network and login port.",
+        ),
         "port" => t(
             "이 PC의 로그인 포트 1455를 사용할 수 없습니다. 다른 로그인 창의 작업을 마친 뒤 다시 시도하세요. 다른 프로그램은 종료하지 않았습니다.",
             "The local OAuth port 1455 is unavailable. Finish any other sign-in before retrying. No processes were stopped.",
@@ -475,16 +501,73 @@ fn wait_for_browser(
     }
     Err(fail("expired"))
 }
-fn perform(h: usize, target: setup::Target, selected: crate::ssh::Pod, main: bool) -> Completion {
-    let _clear = Clear;
-    let sockets = localhost(1455)?;
-    let child = crate::ssh::oauth_child(&target.host, &target.owner, &selected, main)
-        .map_err(|_| fail("transport"))?;
-    let mut pipe = Pipe::new(child)?;
-    let mut first = pipe.read(65)?;
-    if first["ok"] == false {
-        return Err(fail(first["code"].as_str().unwrap_or("transport")));
+fn start_device(h: usize, remote: bool) -> Result<Clear> {
+    PHASE
+        .compare_exchange(IDLE, PREPARE, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| fail("login_busy"))?;
+    DEVICE.store(if remote { 2 } else { 1 }, Ordering::Release);
+    notify(h);
+    Ok(Clear)
+}
+
+pub(super) fn windows_login(h: usize) -> Result<String> {
+    let _clear = start_device(h, false)?;
+    let cli = win_cli::ensure_cli()?;
+    match win_cli::login_status(&cli)? {
+        Some(true) => {
+            return Ok(t(
+                "이 PC의 Codex CLI는 이미 로그인돼 있습니다.",
+                "Codex CLI is already signed in on this PC.",
+            )
+            .into());
+        }
+        Some(false) => {}
+        None => anyhow::bail!(
+            "{}",
+            t(
+                "Codex 로그인 상태를 확인하지 못했습니다.",
+                "Could not verify Codex login status."
+            )
+        ),
     }
+    device::run(h, &cli)?;
+    ensure!(
+        win_cli::login_status(&cli)? == Some(true),
+        "{}",
+        problem("unconfirmed")
+    );
+    Ok(t(
+        "이 PC의 Codex CLI 로그인을 확인했습니다.",
+        "Codex CLI is signed in on this PC.",
+    )
+    .into())
+}
+
+pub(super) fn remote_login(h: usize, spawn: impl FnOnce() -> Result<Child>) -> Result<()> {
+    let _clear = start_device(h, true)?;
+    let sockets = localhost(1455)?;
+    let mut pipe = Pipe::new(spawn()?)?;
+    let first = pipe.read(65)?;
+    if first["ok"] == true && first["existing"] == true && first["cli_signed"] == true {
+        return Ok(());
+    }
+    if first["ok"] == false {
+        return Err(anyhow::anyhow!(
+            "{}",
+            pc::reason(first["error"].as_str().unwrap_or("login_start"))
+        ));
+    }
+    let result = exchange(h, pipe, sockets, first)?;
+    ensure!(result["cli_signed"] == true, "{}", problem("unconfirmed"));
+    Ok(())
+}
+
+fn exchange(
+    h: usize,
+    mut pipe: Pipe,
+    sockets: Vec<TcpListener>,
+    mut first: Value,
+) -> Result<Value> {
     ensure!(first["step"] == "authorize", "{}", problem("login_start"));
     let Value::String(url) = first["url"].take() else {
         return Err(fail("login_url"));
@@ -502,8 +585,27 @@ fn perform(h: usize, target: setup::Target, selected: crate::ssh::Pod, main: boo
     drop(sockets);
     let result = pipe.read(130)?;
     if result["ok"] != true {
-        return Err(fail(result["code"].as_str().unwrap_or("unconfirmed")));
+        return Err(fail(
+            result["code"]
+                .as_str()
+                .or_else(|| result["error"].as_str())
+                .unwrap_or("unconfirmed"),
+        ));
     }
+    Ok(result)
+}
+
+fn perform(h: usize, target: setup::Target, selected: crate::ssh::Pod, main: bool) -> Completion {
+    let _clear = Clear;
+    let sockets = localhost(1455)?;
+    let child = crate::ssh::oauth_child(&target.host, &target.owner, &selected, main)
+        .map_err(|_| fail("transport"))?;
+    let mut pipe = Pipe::new(child)?;
+    let first = pipe.read(65)?;
+    if first["ok"] == false {
+        return Err(fail(first["code"].as_str().unwrap_or("transport")));
+    }
+    let result = exchange(h, pipe, sockets, first)?;
     ensure!(
         result["registered"] == true && result["openai"] == true && result["mode"] == "pool",
         "{}",

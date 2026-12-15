@@ -38,6 +38,9 @@ MARK=ROOT/"control.json"
 UNIT="caveman-control-bridge.service"
 SERVICE=HOME/".config/systemd/user"/UNIT
 ENDPOINT="registry.npmjs.org"
+PACKAGED_CLI="0.177.4"
+PACKAGED_SHA="59e1a39c26fefa79dc757aaaa0bdcb5416d68b0cb27f0f810b63f653c3709182"
+PACKAGED_INTEGRITY="sha512-DRvCCqRt4krDATyxcEYVHHniCshGkSlDOAyZXp0APe1y9F3ZFlDnNKZSnGVtQVUPhjR/h5t4GeT8jCp/kUnfFw=="
 ENV={"HOME":str(HOME),"USER":ACCOUNT.pw_name,"LOGNAME":ACCOUNT.pw_name,
     "PATH":str(BINDIR)+":/usr/sbin:/usr/bin:/sbin:/bin",
     "LANG":"C.UTF-8","LC_ALL":"C.UTF-8","NO_COLOR":"1",
@@ -213,7 +216,9 @@ fi
 
 def shell_resolves(option):
     # Inspect startup ordering without running a third-party executable.
-    e=dict(ENV,PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:"+str(LINK.parent))
+    # A fresh account can lack ~/.local/bin on both startup paths. Don't
+    # inject it into the probe and accidentally report an unusable command.
+    e=dict(ENV,PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
     r=subprocess.run(["/bin/bash",option,"type -t codex; type -P codex"],stdin=subprocess.DEVNULL,
         env=e,cwd=HOME,capture_output=True,timeout=15)
     lines=r.stdout.decode(errors="ignore").splitlines()
@@ -249,7 +254,50 @@ def ensure_path(state):
                 else:atomic(p,data,mode)
             raise Problem("shell_path")
 
-def install_codex(state,wanted):
+def receive_bundle(a,tmp):
+    # Only the controller transmits this stream, after the TLS identity and
+    # user have been checked. No downloaded installer or npm script is run.
+    if "cli_size" not in a:
+        return sys.stdin.buffer.read(40*LIMIT+1),None
+    n=a["bundle_size"]
+    need(type(n)==int and 0<n<40*LIMIT and a["version"] in ("",PACKAGED_CLI),"payload")
+    archive=sys.stdin.buffer.read(n)
+    need(len(archive)==n and hashlib.sha256(archive).hexdigest()==a["bundle_sha"],"payload")
+    return archive,receive_native(a["cli_size"],tmp)
+
+def receive_native(size,tmp):
+    need(type(size)==int and 0<size<=420*LIMIT,"payload")
+    native=tmp/"codex-native.tgz"
+    sha=hashlib.sha256()
+    with native.open("xb") as f:
+        while size:
+            part=sys.stdin.buffer.read(min(size,LIMIT))
+            need(part,"payload")
+            sha.update(part)
+            f.write(part)
+            size-=len(part)
+    need(not sys.stdin.buffer.read(1) and sha.hexdigest()==PACKAGED_SHA,"integrity")
+    return native
+
+def update_codex(a,state):
+    if "cli_size" not in a:
+        install_codex(state,a["version"])
+        return
+    # Only an explicit version is allowed to use the offline update path.
+    need(a["version"]==PACKAGED_CLI and "bundle_size" not in a,"version")
+    with tempfile.TemporaryDirectory(dir=ROOT,prefix=".update-") as tmp:
+        package=receive_native(a["cli_size"],Path(tmp))
+        install_codex(state,PACKAGED_CLI,package)
+
+def verified_cli(version):
+    need(isinstance(version,str) and re.fullmatch(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}",version),"version")
+    candidate=ROOT/"versions"/version/"bin/codex"
+    need(CLI.is_symlink() and CLI.resolve()==candidate and candidate.resolve()==candidate
+         and candidate.is_file(),"cli_conflict")
+    digest=read_json(candidate.parent.parent/".verified").get("codex")
+    need(isinstance(digest,str) and file_id(candidate)==digest,"integrity")
+
+def install_codex(state,wanted,local=None,connecting=False):
     private_dir(BINDIR)
     private_dir(LINK.parent)
     private_dir(ROOT/"versions")
@@ -260,7 +308,18 @@ def install_codex(state,wanted):
             need("previous_link" not in state and LINK.is_file() and
                  str(LINK.resolve()).endswith("/@openai/codex/bin/codex.js") and LINK.lstat().st_uid==UID,"cli_conflict")
             state["previous_link"]=os.readlink(LINK)
-    ver,tarball,digest=official_release(wanted)
+    if connecting and not wanted and state.get("version") and CLI.is_symlink() and CLI.is_file():
+        verified_cli(state["version"])
+        need(cli_version(CLI)==state["version"],"version")
+        if not LINK.is_symlink() or os.readlink(LINK)!=str(CLI):point_link(LINK,CLI)
+        ensure_path(state)
+        return
+    if local is not None:
+        need(wanted in ("",PACKAGED_CLI),"version")
+        ver,tarball,digest=PACKAGED_CLI,None,PACKAGED_INTEGRITY
+    else:
+        ver,tarball,digest=official_release(PACKAGED_CLI if connecting and not wanted else wanted)
+        if ver==PACKAGED_CLI:need(digest==PACKAGED_INTEGRITY,"integrity")
     if state.get("version"):
         need(tuple(map(int,ver.split(".")))>=tuple(map(int,state["version"].split("."))),"downgrade")
     final=ROOT/"versions"/ver
@@ -270,7 +329,10 @@ def install_codex(state,wanted):
         with tempfile.TemporaryDirectory(dir=ROOT,prefix=".cli-") as temp:
             tmp=Path(temp)
             pkg=tmp/"codex.tgz"
-            need(get_npm(tarball,420*LIMIT,pkg)==digest,"integrity")
+            if local is not None:
+                need(file_id(local)==PACKAGED_SHA,"integrity")
+                pkg=local
+            else:need(get_npm(tarball,420*LIMIT,pkg)==digest,"integrity")
             folder=tmp/"vendor"
             folder.mkdir(mode=0o700)
             count=total=0
@@ -298,13 +360,23 @@ def install_codex(state,wanted):
     need(not CLI.exists() or (CLI.is_symlink() and CLI.resolve().is_relative_to(ROOT/"versions")),"cli_conflict")
     previous=state.get("version")
     save(state)
-    point_link(CLI,candidate)
-    if not LINK.is_symlink() or os.readlink(LINK)!=str(CLI):point_link(LINK,CLI)
-    need(cli_version(LINK)==ver,"version")
-    state["version"]=ver
-    if previous and previous!=ver:state["previous_version"]=previous
-    save(state)
-    ensure_path(state)
+    links=[(p,os.readlink(p) if p.is_symlink() else None) for p in (CLI,LINK)]
+    old_state=dict(state)
+    try:
+        point_link(CLI,candidate)
+        if not LINK.is_symlink() or os.readlink(LINK)!=str(CLI):point_link(LINK,CLI)
+        need(cli_version(LINK)==ver,"version")
+        state["version"]=ver
+        if previous and previous!=ver:state["previous_version"]=previous
+        save(state)
+        ensure_path(state)
+    except Exception:
+        for link,old in reversed(links):
+            if link.is_symlink() and os.readlink(link)==str(candidate if link==CLI else CLI):
+                if old:point_link(link,old)
+                else:link.unlink()
+        state.clear();state.update(old_state);save(state)
+        raise
 
 
 def service_text():
@@ -507,7 +579,11 @@ def install_client(a,state):
     if not CONF.exists():private_dir(CONF)
     origin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(a["cert"])).hexdigest()
     need(origin==a["fingerprint"],"identity")
-    archive=sys.stdin.buffer.read(40*LIMIT+1)
+    with tempfile.TemporaryDirectory(dir=ROOT,prefix=".transfer-") as tmp:
+        archive,native=receive_bundle(a,Path(tmp))
+        configure_client(a,state,origin,archive,native)
+
+def configure_client(a,state,origin,archive,native):
     need(len(archive)<40*LIMIT and hashlib.sha256(archive).hexdigest()==a["bundle_sha"],"payload")
     with tarfile.open(fileobj=io.BytesIO(archive),mode="r:gz") as bundle:
         member=bundle.getmember("bin/caveman-client")
@@ -527,7 +603,7 @@ def install_client(a,state):
         "fingerprint":origin,"client_sha":a["client_sha"]})
     if "local" not in state:state["local"]=local_port()
     save(state)
-    install_codex(state,a["version"])
+    install_codex(state,a["version"],native,connecting=True)
     if not service_owned():atomic(SERVICE,service_text())
     system("daemon-reload")
     check_unit()
@@ -559,15 +635,164 @@ def enroll(a,state):
     check_connection(state)
     on(state)
 
+def login_status():
+    r=subprocess.run([str(CLI),"login","status"],env=ENV,cwd=HOME,stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15)
+    return {0:True,1:False}.get(r.returncode)
+
+def callback_to_cli(value,redirect,state):
+    # Only the original authorization code and state may cross the private
+    # pipe. Never log provider errors, URLs, a code or browser headers.
+    from urllib.parse import urlsplit,parse_qs,urljoin
+    need(0<len(value)<=4096 and value.startswith(redirect+"?") and
+         re.fullmatch(r"[!-~]+",value) and "#" not in value and "\\" not in value,"callback")
+    query=parse_qs(urlsplit(value).query,keep_blank_values=True,strict_parsing=True,max_num_fields=4)
+    need(set(query)=={"state","code"} and query["state"]==[state] and len(query["code"])==1 and
+         re.fullmatch(r"[!-~]{1,3072}",query["code"][0]),"callback")
+    for round_ in range(2):
+        u=urlsplit(value)
+        need(u.scheme=="http" and u.netloc in ("localhost:1455","127.0.0.1:1455") and not u.fragment
+             and u.path==("/auth/callback" if not round_ else "/success"),"callback")
+        c=http.client.HTTPConnection("127.0.0.1",1455,timeout=40)
+        try:
+            c.request("GET",u.path+("?"+u.query if u.query else ""),headers={"Host":u.netloc,"Connection":"close"})
+            response=c.getresponse()
+            status=response.status
+            location=response.getheader("Location")
+            response.read(512*1024)
+        finally:c.close()
+        if not round_ and status in (301,302,303,307,308):
+            need(location and len(location)<=16384 and "\\" not in location,"exchange")
+            value=urljoin(value,location)
+            continue
+        need(200<=status<300,"exchange")
+        return
+    raise Problem("exchange")
+
+LOGIN_CLIENT_HASH="584341c2f0e88ad1f7c6856553d81dc4776ff42c43951daed3e2d8d91552eaa2"
+
+def validate_cli_url(url):
+    from urllib.parse import urlsplit,parse_qs
+    need(isinstance(url,str) and len(url)<=8192 and
+         re.fullmatch(r"https://auth\.openai\.com/oauth/authorize\?[a-zA-Z0-9:/?&=+._~%\-]+",url),"login_url")
+    u=urlsplit(url)
+    q=parse_qs(u.query,keep_blank_values=True,max_num_fields=64)
+    def one(key):
+        row=q.get(key,[])
+        need(len(row)==1 and row[0],"login_url")
+        return row[0]
+    redirect=one("redirect_uri")
+    state=one("state")
+    need(u.netloc=="auth.openai.com" and not u.fragment and one("response_type")=="code"
+         and one("code_challenge_method")=="S256" and re.fullmatch(r"[A-Za-z0-9_-]{43}",one("code_challenge"))
+         and re.fullmatch(r"[A-Za-z0-9._~-]{16,256}",state)
+         and redirect in ("http://localhost:1455/auth/callback","http://127.0.0.1:1455/auth/callback")
+         and hashlib.sha256(one("client_id").encode()).hexdigest()==LOGIN_CLIENT_HASH
+         and not set(q).intersection({"code","code_verifier","access_token","refresh_token","id_token","client_secret","request_uri"}),"login_url")
+    return redirect,state
+
+def cli_authorize(child):
+    # Use the CLI's browser sign-in explicitly even on a headless SSH host.
+    # Neither the device code flow nor an OS browser on the target is needed.
+    import selectors
+    buf=b""
+    def send(num,method,params):
+        obj={"jsonrpc":"2.0","method":method,"params":params}
+        if num:obj["id"]=num
+        child.stdin.write(json.dumps(obj).encode()+b"\n")
+        child.stdin.flush()
+    def receive(check,seconds=30):
+        nonlocal buf
+        until=time.monotonic()+seconds
+        with selectors.DefaultSelector() as events:
+            events.register(child.stdout,selectors.EVENT_READ)
+            while time.monotonic()<until:
+                if b"\n" not in buf:
+                    if not events.select(.25):
+                        need(child.poll() is None,"login_start")
+                        continue
+                    block=os.read(child.stdout.fileno(),8192)
+                    need(block and len(buf)+len(block)<=256*1024,"login_start")
+                    buf+=block
+                    continue
+                line,buf=buf.split(b"\n",1)
+                event=json.loads(line)
+                if check(event):return event
+        raise Problem("expired")
+    def rpc(num,method,params):
+        send(num,method,params)
+        event=receive(lambda m:m.get("id")==num and not m.get("method"))
+        need(isinstance(event.get("result"),dict),"login_start")
+        return event["result"]
+    rpc(1,"initialize",{"clientInfo":{"name":"caveman_login","version":"1.0"},"capabilities":{}})
+    send(None,"initialized",{})
+    check=rpc(2,"account/read",{"refreshToken":False})
+    need("account" in check,"unconfirmed")
+    if check["account"] is not None:return
+    response=rpc(3,"account/login/start",{"type":"chatgpt"})
+    flow=response.get("loginId")
+    need(response.get("type")=="chatgpt" and isinstance(flow,str) and 0<len(flow)<=256,"login_start")
+    try:
+        url=response.get("authUrl")
+        redirect,state=validate_cli_url(url)
+        sys.stdout.write(json.dumps({"step":"authorize","url":url})+"\n")
+        sys.stdout.flush()
+        with selectors.DefaultSelector() as events:
+            events.register(sys.stdin.buffer,selectors.EVENT_READ)
+            need(events.select(245),"expired")
+        value=sys.stdin.buffer.readline(4098)
+        need(value not in (b"",b"cancel\n",b"cancel\r\n"),"cancelled")
+        need(value.endswith(b"\n") and child.poll() is None,"expired")
+        callback_to_cli(value.decode("ascii").rstrip("\r\n"),redirect,state)
+        event=receive(lambda m:m.get("method")=="account/login/completed"
+                      and m.get("params",{}).get("loginId")==flow,35)
+        flow=None
+        need(event.get("params",{}).get("success") is True,"unconfirmed")
+    finally:
+        if flow:
+            try:send(4,"account/login/cancel",{"loginId":flow})
+            except OSError:pass
+
+def device_login(state):
+    import signal
+    need(state.get("device") and state.get("version"),"not_linked")
+    verified_cli(state["version"])
+    need(not CONF.is_symlink() and CONF.resolve()==CONF and not (CONF/"auth.json").is_symlink(),"unsafe")
+    current=login_status()
+    need(current is not None,"cli_probe")
+    if current:return {"cli_signed":True,"existing":True}
+    options=dict(ENV,BROWSER="/bin/false",DO_NOT_TRACK="1",OTEL_SDK_DISABLED="true",RUST_LOG="off")
+    child=subprocess.Popen([str(CLI),"app-server","--stdio","-c","check_for_update_on_startup=false",
+                 "-c","analytics.enabled=false","-c","features.apps=false"],env=options,cwd=HOME,stdin=subprocess.PIPE,
+                 stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+    try:cli_authorize(child)
+    finally:
+        try:child.stdin.close()
+        except OSError:pass
+        try:child.wait(timeout=2)
+        except subprocess.TimeoutExpired:pass
+        if child.poll() is None:
+            try:os.killpg(child.pid,signal.SIGTERM)
+            except ProcessLookupError:pass
+            try:child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:os.killpg(child.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                child.wait(timeout=5)
+        child.stdout.close()
+    need(login_status() is True,"unconfirmed")
+    return {"cli_signed":True}
+
 def summary(state):
     configured=bool(state.get("device"))
     version=state.get("version","")
     if version:
-        need(CLI.is_symlink() and CLI.resolve().is_relative_to(ROOT/"versions") and LINK.is_symlink()
-             and os.readlink(LINK)==str(CLI) and cli_version(CLI)==version,"cli_conflict")
+        verified_cli(version)
+        need(LINK.is_symlink() and os.readlink(LINK)==str(CLI) and cli_version(CLI)==version,"cli_conflict")
     result={"configured":configured,"local":state.get("local",0),"version":version,"models":0,"applied":False,
             "running":False,"restored":False,"verified":False,"account":ACCOUNT.pw_name}
     if configured:
+        if version:result["cli_signed"]=login_status()
         need(file_id(CLIENT)==state["client_sha"],"modified_client")
         data=check_connection(state)
         applied=bool(data["applied"])
@@ -621,9 +846,10 @@ def dispatch():
         need(not list(ROOT.iterdir()),"conflict")
         state={"kind":"caveman.control.1","uid":UID}
     verify_owner(a,state)
+    if op=="cli-login":return device_login(state)
     if op=="install":install_client(a,state)
     elif op=="enroll":enroll(a,state)
-    elif op=="update":install_codex(state,a["version"])
+    elif op=="update":update_codex(a,state)
     elif op=="status":pass
     elif op in ("on","off","sync","compress","direct","probe"):
         need(state.get("device"),"not_linked")
@@ -649,4 +875,5 @@ except Exception as problem:
         if trace.tb_frame.f_code.co_filename=="<control-room>":at=trace.tb_lineno
         trace=trace.tb_next
     result={"ok":False,"error":"unexpected","at":at,"kind":type(problem).__name__}
-sys.stdout.write(json.dumps(result,separators=(",",":")))
+sys.stdout.write(json.dumps(result,separators=(",",":"))+"\n")
+sys.stdout.flush()
