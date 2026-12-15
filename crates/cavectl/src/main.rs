@@ -1,5 +1,8 @@
 //! Per-account management. All external commands have fixed executables
 //! and argument boundaries. No shell or service reachable over the network.
+#[cfg(all(test, not(unix)))]
+#[path = "lifecycle/connections.rs"]
+mod connections;
 #[cfg(unix)]
 mod host;
 #[cfg(unix)]
@@ -89,6 +92,9 @@ enum Action {
         name: Name,
         #[arg(long)]
         image: Option<String>,
+        /// Refuse a replacement Pod with the same name.
+        #[arg(long)]
+        fingerprint: Option<String>,
         /// Interrupt active requests after maintenance begins. Default waits up to 30 minutes.
         #[arg(long)]
         force: bool,
@@ -96,6 +102,12 @@ enum Action {
     /// Restore the most recent known-good backup.
     Rollback {
         name: Name,
+        /// Retain the current connection settings and data, changing only the image.
+        #[arg(long)]
+        image_only: bool,
+        /// Refuse a replacement Pod with the same name.
+        #[arg(long)]
+        fingerprint: Option<String>,
     },
     /// Inspect or update the SSH user's preinstalled CLI, independently of Pod Codex.
     HostCodex {

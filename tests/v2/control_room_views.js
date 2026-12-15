@@ -252,6 +252,32 @@
       sent(536);
       scene(24);
       test('업데이트 및 복구');
+      assert(main().innerText.includes('현재 연결 유지'), 'normal update retains connections');
+      assert(
+        main().querySelector('[data-action="580"]').closest('details:not([open])'),
+        'full recovery is separate',
+      );
+      set(205, 'localhost/fixture:next');
+      click('백업 후 업데이트…');
+      const receipt = '기존 공급자 2개와 공유 로컬 모델 연결 설정을 유지했습니다.';
+      assert(flow(216, 29, { deployment: receipt })[205] === 'localhost/fixture:next', 'image choice');
+      test('연결 확인');
+      assert(main().innerText.includes(receipt), 'preserved connection receipt');
+      assert(
+        !main().querySelector('[data-action="573"]') && main().querySelector('[data-action="503"]'),
+        'no new device enrollment prompt after image change',
+      );
+      scene(24);
+      test('업데이트 및 복구');
+      click('이전 이미지로 전환…');
+      assert(!Object.keys(flow(217, 29)).length, 'image only');
+      test('연결 확인');
+      scene(24);
+      test('업데이트 및 복구');
+      main().querySelector('[data-action="580"]').closest('details').open = true;
+      click('전체 복원…');
+      assert(!Object.keys(flow(580, 29)).length, 'explicit state restore');
+      test('연결 확인');
       click(530);
       flow(530, 530);
       click(537);

@@ -353,6 +353,7 @@ fn snapshot(h: HWND) -> Value {
     json!({
         "page":page,"ko":t("ko","en")=="ko","version":env!("CARGO_PKG_VERSION"),"busy":BUSY.load(Ordering::Relaxed),
         "bundle":crate::image::TAG,"oauth":oauth::phase(),
+        "deployment":if page==NETWORK_PAGE {lan::deployment_note()}else{None},
         "failed":FAILED.load(Ordering::Relaxed),"fields":props,"disabled":disabled,"checked":flags,"profile":profile,
         "profiles":combo(h,PROFILES),"aliases":combo(h,DEST),"targets":combo(h,PC_TARGET),
         "selected":selected,"pods":pods,"ssh":ssh,"group":group,"components":pod::components(),
@@ -460,7 +461,7 @@ fn permitted(page: i32, cmd: i32) -> bool {
             TRANSFER => matches!(cmd, DOWNLOAD | ISSUE_MORE),
             ACCESS => matches!(cmd, 220..=223 | BACK_ACCESS),
             DELETE_PAGE => matches!(cmd, DELETE_CONFIRM | DELETE_CANCEL),
-            MAINTENANCE => matches!(cmd, 216..=219 | BACK_MAINT),
+            MAINTENANCE => matches!(cmd, 216..=219 | BACK_MAINT | RESTORE_SNAPSHOT),
             POD_HUB => matches!(
                 cmd,
                 SHOW_COMPONENTS
@@ -826,6 +827,10 @@ mod tests {
             assert!(!source_is_local(origin))
         }
         assert!(!permitted(CONNECT, DELETE_CONFIRM));
+        assert!(permitted(MAINTENANCE, RESTORE_SNAPSHOT));
+        assert!(!permitted(POD_HUB, RESTORE_SNAPSHOT));
+        assert!(!permitted_input(RESTORE_SNAPSHOT, IMAGE));
+        assert!(!permitted_input(217, IMAGE));
         for id in [HUB_LOGIN, HUB_MAIN_LOGIN, HUB_POOL, HUB_DEVICE] {
             assert!(permitted(POD_HUB, id));
             assert!(!permitted(CONNECT, id));

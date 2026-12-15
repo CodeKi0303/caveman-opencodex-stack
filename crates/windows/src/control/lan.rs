@@ -7,8 +7,16 @@ use crate::{
 };
 
 static REPORT: Mutex<Option<Report>> = Mutex::new(None);
+static DEPLOYMENT: Mutex<Option<crate::ssh::Deployment>> = Mutex::new(None);
+pub(super) fn remember_deployment(receipt: crate::ssh::Deployment) {
+    *DEPLOYMENT.lock().unwrap() = Some(receipt);
+}
+pub(super) fn deployment_note() -> Option<String> {
+    DEPLOYMENT.lock().ok()?.as_ref().map(|d| d.note())
+}
 
 pub(super) fn clear() {
+    *DEPLOYMENT.lock().unwrap() = None;
     *REPORT.lock().unwrap() = None
 }
 pub(super) fn after_install(action: Action, pod: &Pod) -> bool {
@@ -455,10 +463,20 @@ pub(super) fn finished_check(h: HWND, result: Result<Report>) {
                     && !r.admin.is_some_and(Endpoint::online)));
             *REPORT.lock().unwrap() = Some(r);
             show_page(h, NETWORK_PAGE);
-            feedback(h, msg, error);
+            if let Some(note) = deployment_note() {
+                let message = if ok && !error {
+                    note
+                } else {
+                    format!("{note}\r\n{msg}")
+                };
+                feedback(h, &message, error);
+            } else {
+                feedback(h, msg, error);
+            }
         }
         Err(e) => {
-            clear();
+            // A failed LAN check must not hide the already confirmed server-side result.
+            *REPORT.lock().unwrap() = None;
             show_page(h, NETWORK_PAGE);
             feedback(h, &e.to_string(), true);
         }

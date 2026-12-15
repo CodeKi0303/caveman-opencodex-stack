@@ -186,7 +186,7 @@ mod bundled_upgrade {
         ensure!(before == refreshed);
         let command = admin::command(admin::Action::Update, &pod, "", TAG, false)
             .context("Invalid upgrade")?;
-        let after = ssh::pod_operation(&host, &user, &command, admin::Action::Update, &pod)?;
+        let (after, _) = ssh::deploy(&host, &user, &command, admin::Action::Update, &before)?;
         ensure!(before == after);
         let scope = caveman_client::remote_pc::scope(&local)?;
         ensure!(scope.can_enroll && scope.devices.contains(&local.name));

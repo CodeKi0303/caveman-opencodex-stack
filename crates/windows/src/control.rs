@@ -121,6 +121,7 @@ const IMAGE: i32 = 205;
 const VERSION: i32 = 206;
 const DEVICE: i32 = 207;
 const CALLBACK: i32 = 208;
+const RESTORE_SNAPSHOT: i32 = 580;
 const FIRST_ADMIN: i32 = 210;
 const ACTIONS: [Action; 14] = [
     Action::List,
@@ -278,7 +279,7 @@ enum Next {
     Checked(setup::Target, crate::bootstrap::Readiness),
     IssuerUpdated(setup::Target, crate::bootstrap::Readiness),
     Pods(Result<Vec<crate::ssh::Pod>>, String),
-    PodChanged(crate::ssh::Pod, Action),
+    PodChanged(crate::ssh::Pod, Action, Option<crate::ssh::Deployment>),
     Network(Result<crate::network::Report>),
     PodDeleted(Result<crate::ssh::Deleted>),
     DeleteRechecked(Vec<crate::ssh::Pod>, String),
@@ -652,8 +653,8 @@ fn show_page(h: HWND, requested: i32) {
             "Revoking access prevents that device from using this server.",
         ),
         MAINTENANCE => t(
-            "OpenCodex · Caveman · Codex CLI를 한 이미지로 교체합니다. 백업 후 이 Pod만 다시 시작합니다.",
-            "Leave the image blank to update from this ZIP. This backs up and restarts the selected Pod.",
+            "현재 연결을 유지하고 교체 후 확인합니다. 백업 당시 설정은 전체 복원에서만 적용합니다.",
+            "Keep and verify current connections. Only full restore reverts settings to the backup.",
         ),
         SAVED => t(
             "연결 파일을 가져온 뒤 목록에서 선택해 전환할 수 있습니다.",
@@ -755,11 +756,14 @@ fn finished(h: HWND) {
                 Next::Checked(target, state) => setup::inspected(h, target, state),
                 Next::IssuerUpdated(target, state) => setup::issuer_updated(h, target, state),
                 Next::Pods(result, prev) => setup::listed(h, result, &prev),
-                Next::PodChanged(pod, action) => {
+                Next::PodChanged(pod, action, deployment) => {
                     let inspect = lan::after_install(action, &pod);
                     setup::pod_result(h, pod, action);
                     if inspect && let Err(e) = lan::check_now(h, action == Action::Install) {
                         feedback(h, &e.to_string(), true);
+                    }
+                    if let Some(result) = deployment {
+                        lan::remember_deployment(result);
                     }
                 }
                 Next::Network(report) => lan::finished_check(h, report),
@@ -927,7 +931,7 @@ fn scan() -> Result<String> {
     ))
 }
 
-fn administer(h: HWND, action: Action) -> Result<()> {
+fn administer(h: HWND, action: Action, full_restore: bool) -> Result<()> {
     use Action::*;
     let target = setup::selected(h)?;
     let name = if action == Install {
@@ -985,6 +989,24 @@ fn administer(h: HWND, action: Action) -> Result<()> {
             "Check Pod name, private IP, image:tag, device ID or CLI version (x.y.z).",
         ))?;
     let update_controller = matches!(action, Install | Start) && setup::legacy_control();
+    let deployment = if matches!(action, Update | Rollback) {
+        let selected = setup::current(h)
+            .filter(|p| {
+                p.name == name
+                    && p.active
+                    && p.fingerprint.as_deref().is_some_and(admin::fingerprint)
+            })
+            .context(t(
+                "Pod 목록을 갱신하고 실행 중인 Pod를 선택하세요.",
+                "Refresh the list and choose a running Pod.",
+            ))?;
+        if action == Rollback && !full_restore {
+            command.push_str(" --image-only");
+        }
+        Some(selected)
+    } else {
+        None
+    };
     if action == Install {
         command.push_str(&setup::port_args(h)?);
     }
@@ -1026,13 +1048,17 @@ fn administer(h: HWND, action: Action) -> Result<()> {
                 "Linux 호스트의 기존 Codex CLI를 변경합니다. Windows 앱과 Pod에는 영향이 없습니다.",
                 "Changes the existing Codex CLI on the Linux host. Windows apps and the Pod are unaffected.",
             ),
+            Rollback if full_restore => t(
+                "이미지와 데이터를 백업 시점으로 되돌릴까요? 그 뒤 추가한 로컬 모델, 계정, 원격 기기와 설정 변경이 사라지거나 예전 로그인이 복구될 수 있습니다. 현재 연결을 유지하려면 취소 후 ‘이전 이미지로 전환’을 선택하세요.",
+                "Restore the backed-up image and data? Later model, account and remote device changes may be lost, and older credentials may return. Cancel and choose Previous image to keep current connections.",
+            ),
             Rollback => t(
-                "이 Pod의 이전 이미지와 상태를 복구합니다. 백업 시점의 로그인과 공급자 설정도 돌아올 수 있습니다. 복구 후 계정과 모델을 다시 확인하세요.",
-                "Restore this Pod's previous image and state. Check account and model access afterwards, as older credentials may be restored.",
+                "현재 계정과 로컬 모델 설정을 유지하며 이전 이미지로 전환할까요? 연결 설정을 확인할 수 없으면 지금 이미지와 상태를 자동 복구합니다. 잠시 접속이 중단됩니다.",
+                "Switch to the previous image while keeping current accounts and model connections? If verification fails, the current image and data will be recovered. Expect a brief interruption.",
             ),
             Update => t(
-                "진행 중인 요청이 끝나면 백업 후 이 Pod만 다시 시작합니다. 기기별 CLI는 그대로 유지합니다. 이후 구성과 모델 동기화를 확인하세요.",
-                "Wait for active requests, back up and restart this Pod only. Check model sync afterwards. Device CLIs stay unchanged.",
+                "요청이 끝나면 백업 후 이 Pod만 재시작합니다. 계정과 로컬 모델 설정을 유지하고, 연결 설정을 확인할 수 없으면 이전 상태로 복구합니다. 새 이미지에서 이 Pod의 데이터와 인증 정보를 사용할 수 있으니 신뢰하는 이미지만 선택하세요.",
+                "Wait for current requests, back up and restart this Pod. Restore the previous state if connection checks fail. Only use a trusted image because it has access to this Pod's data and credentials.",
             ),
             Stop | Restart => t(
                 "이 Pod를 사용하는 다른 PC의 작업이 중단될 수 있습니다.",
@@ -1073,12 +1099,16 @@ fn administer(h: HWND, action: Action) -> Result<()> {
         if bundled {
             crate::image::load_image(&host, &owner)?;
         }
-        if matches!(
-            action,
-            Install | Status | Start | Stop | Restart | Update | Rollback
-        ) {
+        if let Some(expected) = deployment {
+            let (state, receipt) = crate::ssh::deploy(&host, &owner, &command, action, &expected)?;
+            return Ok((
+                String::new(),
+                Next::PodChanged(state, action, Some(receipt)),
+            ));
+        }
+        if matches!(action, Install | Status | Start | Stop | Restart) {
             let state = crate::ssh::pod_operation(&host, &owner, &command, action, &name)?;
-            return Ok((String::new(), Next::PodChanged(state, action)));
+            return Ok((String::new(), Next::PodChanged(state, action, None)));
         }
         let message = crate::ssh::run(&host, &owner, &command, action, secret)?;
         Ok((message, Next::Stay))
@@ -1455,9 +1485,10 @@ fn action(h: HWND, id: i32) -> Result<()> {
                 job(h, move || restart::selected(codex, claude));
             }
         }
+        RESTORE_SNAPSHOT => administer(h, Action::Rollback, true)?,
         _ => {
             if let Some(action) = ACTIONS.get(id.wrapping_sub(FIRST_ADMIN) as usize) {
-                administer(h, *action)?;
+                administer(h, *action, false)?;
             }
         }
     }

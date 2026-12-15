@@ -6,8 +6,8 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const ARCHIVE: &str = "caveman-linux-x86_64.tar.gz";
 // Pin the Linux release that ships next to ControlRoom.exe.
-const SHA256: &str = "c181dd108cd8bf196e800fea9cf15d978303e9a7ef0bb0464c552ad552b353c8";
-const CAVECTL_SHA256: &str = "515f936abde0fbd41ab5175d6aa9c9dea62fdd4cca4221db5b015a33dae220d8";
+const SHA256: &str = "8d7ec7d06b60f0ac27a3eb24cbbbc9475249de9fc5376f70567dd595802cf031";
+const CAVECTL_SHA256: &str = "eb80402e731a8e57b1557e038f1da7787b37814c30715dab0a24b4d826a5e0fb";
 const ISSUER_SHA256: &str = "f75ffbd56d9b9fdfd0ce70c1cc2f230bb8607c377c191c2ce761ad805cfffccc";
 const SCRIPT: &str = include_str!("bootstrap.sh");
 
@@ -265,10 +265,23 @@ fn maintenance_command(
         !owner.is_empty() && admin::owner(owner),
         "Invalid SSH account"
     );
-    let core = match command.strip_suffix(" --remove-image") {
+    let reviewed = if matches!(action, admin::Action::Update | admin::Action::Rollback) {
+        let (base, pin) = command
+            .rsplit_once(" --fingerprint ")
+            .context("Missing Pod fingerprint")?;
+        ensure!(admin::fingerprint(pin), "Invalid Pod fingerprint");
+        if action == admin::Action::Rollback {
+            base.strip_suffix(" --image-only").unwrap_or(base)
+        } else {
+            base
+        }
+    } else {
+        command
+    };
+    let core = match reviewed.strip_suffix(" --remove-image") {
         Some(core) if action == admin::Action::Delete => core,
         Some(_) => bail!("Invalid image cleanup option"),
-        None => command,
+        None => reviewed,
     };
     let words = core.split_ascii_whitespace().collect::<Vec<_>>();
     let value = match words.as_slice() {
@@ -525,7 +538,42 @@ mod tests {
         }
         for (action, value) in [(Rollback, ""), (Update, "localhost/sample:v2")] {
             let existing = admin::command(action, "demo", "", value, false).unwrap();
-            assert!(maintenance_command("owner", &existing, action, "demo").is_ok());
+            assert!(maintenance_command("owner", &existing, action, "demo").is_err());
+            assert!(
+                maintenance_command(
+                    "owner",
+                    &format!("{existing} --fingerprint {id}"),
+                    action,
+                    "demo"
+                )
+                .is_ok()
+            );
+            for suffix in [
+                " --force",
+                " --remove-image",
+                " --image-only --image-only",
+                ";exit",
+            ] {
+                assert!(
+                    maintenance_command(
+                        "owner",
+                        &format!("{existing}{suffix} --fingerprint {id}"),
+                        action,
+                        "demo"
+                    )
+                    .is_err()
+                );
+            }
+            assert_eq!(
+                maintenance_command(
+                    "owner",
+                    &format!("{existing} --image-only --fingerprint {id}"),
+                    action,
+                    "demo"
+                )
+                .is_ok(),
+                action == Rollback
+            );
         }
         Ok(())
     }

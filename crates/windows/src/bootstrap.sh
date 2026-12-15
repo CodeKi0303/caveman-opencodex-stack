@@ -22,7 +22,8 @@ alpha3_control=8003aa0341a4c3a33a7a478cf10863bcce54a8a62dcdd8b9d22f97ce87079411
 alpha4_control=e56cdb1b7bd6b60f7de7753202fd1d80f1d6b8fce925ad77f32822882aef65e7
 personal1_control=a44e7608c7dcc5ceb42c685d37a1c9927305ab6cb39f6741787ee0a97cc5aaf6
 alpha6_control=491a5a9ceabc6f7a5eff8e8cd37c56711337a48f7722c40f6421b229af29bb3a
-recognized_control() { [[ $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
+oauth1_control=515f936abde0fbd41ab5175d6aa9c9dea62fdd4cca4221db5b015a33dae220d8
+recognized_control() { [[ $1 == "$oauth1_control" || $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
 case "$mode" in inspect|install|issuer|controller|maintenance) ;; *) exit 2 ;; esac
 fail() { printf 'CAVE2_ERROR|%s\n' "$1"; exit 1; }
 caller=$(id -un) || fail invalid_owner
@@ -187,7 +188,11 @@ if [[ $mode == maintenance ]]; then
     fi
     [[ ${2:-} =~ ^[a-z][a-z0-9-]{0,30}$ ]] || fail command
     if [[ ${1:-} == update ]]; then
-        [[ $# == 4 && $3 == --image && $4 =~ ^[[:alnum:]][[:alnum:]_./:@-]*$ ]] || fail command
+        [[ $# == 6 && $3 == --image && $4 =~ ^[[:alnum:]][[:alnum:]_./:@-]*$ &&
+           $5 == --fingerprint && $6 =~ ^[a-fA-F0-9]{64}$ ]] || fail command
+    elif [[ ${1:-} == rollback ]]; then
+        [[ ( $# == 4 && $3 == --fingerprint && $4 =~ ^[a-fA-F0-9]{64}$ ) ||
+           ( $# == 5 && $3 == --image-only && $4 == --fingerprint && $5 =~ ^[a-fA-F0-9]{64}$ ) ]] || fail command
     elif [[ ${1:-} == delete ]]; then
         [[ ( $# == 6 || ( $# == 7 && ${7:-} == --remove-image ) ) &&
            $3 == --confirm && $4 == "$2" && $5 == --fingerprint &&
@@ -205,7 +210,7 @@ if [[ $mode == maintenance ]]; then
         esac
         environment+=("SSH_CONNECTION=${SSH_CONNECTION:-}")
     else
-        [[ $# == 2 && ( ${1:-} == rollback || ${1:-} == status ) ]] || fail command
+        [[ $# == 2 && ${1:-} == status ]] || fail command
     fi
     [[ -x $release/bin/cavectl && ! -L $release/bin/cavectl &&
         $(sha256sum <"$release/bin/cavectl" | cut -d' ' -f1) == "${tool_digest,,}" ]] || fail checksum

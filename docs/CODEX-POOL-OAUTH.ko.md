@@ -1,6 +1,6 @@
 # Caveman Control Room · 브라우저로 Codex 로그인
 
-**v2.0.0-alpha.6-oauth.1**은 Alpha.6의 서버 이미지와 v4 제어창을 사용하는 로컬 시험판입니다. Pod의 OpenCodex 계정 풀에 브라우저로 계정을 추가할 수 있습니다. 기기 코드를 받을 필요가 없습니다.
+**v2.0.0-alpha.6-oauth.1**부터 Pod의 OpenCodex 계정 풀에 브라우저로 계정을 추가할 수 있습니다. 기기 코드를 받을 필요가 없습니다. [이미지 교체 시 현재 연결을 유지하는 방법](KEEP-CONNECTIONS.ko.md)도 확인하세요.
 
 ## 처음 실행하거나 Alpha.6에서 갱신하기
 

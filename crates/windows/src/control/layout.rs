@@ -1177,7 +1177,17 @@ impl Form {
             ),
         );
         self.button(216, 568, 171, 154, t("업데이트", "Update image"));
-        self.button(217, 734, 171, 146, t("롤백", "Roll back"));
+        self.button(217, 734, 171, 146, t("이전 이미지", "Previous image"));
+        self.button(
+            RESTORE_SNAPSHOT,
+            LEFT,
+            366,
+            358,
+            t(
+                "고급 · 이미지와 데이터 전체 복원…",
+                "Advanced · Restore image and data…",
+            ),
+        );
         self.label(
             441,
             LEFT,

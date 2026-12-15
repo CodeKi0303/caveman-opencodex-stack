@@ -16,6 +16,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = (HERE.parent.parent/'crates/cavectl/src/lifecycle/pod_tools.cjs').read_text(encoding='utf-8')
+COMPARE = (HERE.parent.parent/'crates/cavectl/src/lifecycle/connections.cjs').read_text(encoding='utf-8')
 
 
 def call(*args, stdin=b'', timeout=120):
@@ -35,16 +36,16 @@ def identity(directory, name):
          '-keyout', str(directory/'fixture.key'), '-out', str(directory/'fixture.crt'))
 
 
-def main(image):
-    if not os.geteuid() or not image.startswith('localhost/caveman-stack:'):
+def main(image, replacement=None):
+    if not os.geteuid() or any(not ref.startswith('localhost/caveman-stack:') for ref in (image,replacement or image)):
         raise RuntimeError('Use rootless Podman and a local test image.')
     os.umask(0o077)
     tag = 'cvm-test-'+secrets.token_hex(6)
     networks, containers = [], []
-    def launch(suffix, *options, after=()):
+    def launch(suffix, *options, after=(), selected=image):
         ref = pod('run','-d','--pull=never','--name',tag+suffix,'--http-proxy=false',
                   '--cap-drop=ALL','--security-opt=no-new-privileges','--log-driver=none',
-                  *options, image, *after)
+                  *options, selected, *after)
         if not ref.isalnum() or len(ref) != 64:
             raise RuntimeError('Unknown container receipt')
         containers.append(ref)
@@ -53,6 +54,20 @@ def main(image):
     def operate(ref, op, body=None):
         return json.loads(pod('exec','-i',ref,'/usr/local/bin/node','-e',SCRIPT,op,
                               stdin=json.dumps(body).encode()))
+
+    def wait_ready(ref):
+        for _ in range(50):
+            try:
+                pod('exec',ref,'/app/caveman-supervisor','health')
+                return
+            except RuntimeError:
+                time.sleep(.5)
+        raise RuntimeError('Test Pod startup')
+
+    def inventory(ref, challenge):
+        result=json.loads(pod('exec','-i',ref,'/usr/local/bin/node','-e',COMPARE,stdin=challenge))
+        assert result['version']==1 and result['shared'] and len(result['providers'])>=2
+        return result
 
     with tempfile.TemporaryDirectory(prefix='cvm-fixture-') as tmp:
         base = Path(tmp)
@@ -83,22 +98,16 @@ def main(image):
                 for key in ['admin-key','gateway-key']:
                     (dest/'secrets'/key).write_text(secrets.token_hex(32))
                 ip=addresses[networks[i]]['IPAddress']
-                ref=launch('-'+member,'--network',networks[i],'--add-host','model-lab:'+ip,
+                options=('--network',networks[i],'--add-host','model-lab:'+ip,
                        '-v',f'{dest}/state:/state:Z','-v',f'{dest}/certs:/certs:ro,Z',
                        '-v',f'{dest}/secrets:/run/secrets:ro,Z','-e','CLIENT_AUTH_MODE=server')
+                ref=launch('-'+member,*options)
                 state=json.loads(pod('inspect','-f','{{json .NetworkSettings.Networks}}',ref))
                 assert set(state)=={networks[i]}
-                users.append(ref)
+                users.append((ref,options))
             print('Two disjoint test networks. Only the model service joins both.',flush=True)
-            for ref,member,adapter in zip(users,['alice','bob'],['openai-chat','openai-responses']):
-                for _ in range(50):
-                    try:
-                        pod('exec',ref,'/app/caveman-supervisor','health')
-                        break
-                    except RuntimeError:
-                        time.sleep(.5)
-                else:
-                    raise RuntimeError('Test Pod startup')
+            for (ref,options),member,adapter in zip(users,['alice','bob'],['openai-chat','openai-responses']):
+                wait_ready(ref)
                 info=operate(ref,'components')
                 assert info['ok'] and info['shared']=='absent' and info['openai']
                 assert info['mode']=='pool' and info['login']=='missing'
@@ -121,10 +130,29 @@ def main(image):
                     raise RuntimeError('Codex test: '+test.get('code','failed'))
                 assert test['provider']=='openai' and test['http']==200 and test['local']
                 print(adapter,'registration and one Pod Codex response confirmed',flush=True)
+                if replacement:
+                    # Only the newly launched fixture can be removed. Reuse the
+                    # same state, trust and identity, without another add call.
+                    challenge=secrets.token_bytes(32)
+                    before=inventory(ref,challenge)
+                    assert ref in containers
+                    pod('stop','--time','12',ref)
+                    pod('rm',ref)
+                    containers.remove(ref)
+                    upgraded=launch('-'+member,*options,selected=replacement)
+                    wait_ready(upgraded)
+                    after=inventory(upgraded,challenge)
+                    for key in ('providers','clients','accounts'):
+                        assert set(before[key]) <= set(after[key]),'retained items changed'
+                    assert before['settings']==after['settings'] and before['main']==after['main']
+                    assert operate(upgraded,'components')['shared']=='configured'
+                    response=operate(upgraded,'probe',{'model':'caveman-local/lab-code'})
+                    assert response.get('ok') and response['http']==200 and response['local']
+                    print(adapter,'replacement, saved connection and second response confirmed',flush=True)
             counts=json.loads(pod('exec',endpoint,'node','-e',
                 "fetch('http://127.0.0.1:8060/counters').then(r=>r.json()).then(d=>console.log(JSON.stringify(d)))"))
             if counts['rejected'] or counts['totals']['public']['completion'] or any(
-                counts['totals'][m]['completion']!=1 for m in ['alice','bob']):
+                counts['totals'][m]['completion']!=(2 if replacement else 1) for m in ['alice','bob']):
                 raise RuntimeError('Unexpected credential or inference count')
             print('Distinct credentials and exact response counts confirmed',flush=True)
         finally:
@@ -137,4 +165,6 @@ def main(image):
 if __name__=='__main__':
     arg=argparse.ArgumentParser()
     arg.add_argument('--image',required=True)
-    main(arg.parse_args().image)
+    arg.add_argument('--replacement-image',help='Local, preloaded compatible image to test after registration')
+    args=arg.parse_args()
+    main(args.image,args.replacement_image)

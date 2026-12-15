@@ -658,6 +658,15 @@ pub(super) fn update_selection(h: HWND) {
     for id in [214, 215] {
         enable(h, id, pod.as_ref().is_some_and(|p| p.active));
     }
+    for id in [216, 217, RESTORE_SNAPSHOT] {
+        enable(
+            h,
+            id,
+            pod.as_ref().is_some_and(|p| {
+                p.active && p.fingerprint.as_deref().is_some_and(admin::fingerprint)
+            }),
+        );
+    }
     set(h, ISSUE_PASS, "");
     set(h, CALLBACK, "");
     set(h, DEVICE, "");

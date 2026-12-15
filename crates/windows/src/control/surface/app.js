@@ -1248,7 +1248,14 @@
       active = !disabled(573);
     append(
       m,
-      steps(4, (d?.name || '') + t(' 연결 확인', ' connection')),
+      s.deployment
+        ? head(
+            username(),
+            t('이미지 교체 후 연결 확인', 'Connection check after update'),
+            act(t('Pod 구성', 'Pod settings'), 530),
+          )
+        : steps(4, (d?.name || '') + t(' 연결 확인', ' connection')),
+      s.deployment ? box(t('이미지 작업 결과', 'Image operation'), s.deployment) : null,
       hint(field(473)),
       row(t('Pod 실행', 'Service'), d?.endpoint || '', status(d?.status || '—', d?.active)),
       row(
@@ -1285,6 +1292,26 @@
       options.addEventListener('change', update);
       options.append(inline(disabled(480) ? null : act(t('허용 취소…', 'Revoke…'), 480, 'danger'), allow));
       append(m, section(t('이 PC의 방화벽 허용 범위', 'Firewall access'), options, !active));
+    }
+    if (s.deployment) {
+      append(
+        m,
+        hint(
+          t(
+            '모델 응답은 별도 검사입니다. 직접 실행할 때만 사용량이 발생할 수 있습니다.',
+            'Model responses are tested separately. A live test may incur usage.',
+          ),
+        ),
+        div(
+          'two',
+          act(t('Pod 목록', 'My Pods'), 481, 'flat'),
+          inline(
+            act(t('다시 검사', 'Check again'), 482),
+            act(t('실제 Codex 요청…', 'Test Codex…'), 503, 'main'),
+          ),
+        ),
+      );
+      return;
     }
     append(
       m,
@@ -1338,11 +1365,12 @@
         m,
         head(t('내 서버 · ', 'My server · ') + username(), t('Pod 구성 및 업데이트', 'Pod & updates')),
         box(
-          d?.forward
-            ? t('Linux 도구 갱신이 필요합니다', 'Update the Linux tool')
-            : t('Codex OAuth를 사용하려면 도구 갱신이 필요합니다', 'Update the Linux tool for Codex OAuth'),
           t(
-            '이 SSH 계정의 cavectl만 갱신합니다. Pod는 계속 실행되며 기존 기기와 로그인은 유지됩니다.',
+            'Pod 설정을 관리하려면 Linux 도구를 갱신하세요',
+            'Update the Linux tool to manage Pod settings',
+          ),
+          t(
+            '이 SSH 계정의 cavectl만 갱신합니다. 이미지를 교체하거나 기존 기기와 로그인을 변경하지 않습니다.',
             'Update only cavectl for this SSH account. Running Pods, devices and logins stay in place.',
           ),
           'attention',
@@ -1801,12 +1829,11 @@
         act(t('Pod 구성', 'Pod settings'), 530),
       ),
       box(
-        t('서버 이미지 교체', 'Replace server image'),
+        t('현재 연결 유지', 'Keep current connections'),
         t(
-          '현재 상태를 백업한 뒤 이 Pod만 재시작합니다. 같은 서버의 모든 기기에 잠시 영향을 줄 수 있습니다.',
-          'Back up and restart this Pod. All its devices may be briefly interrupted.',
+          '로컬 모델과 계정, 기기 연결을 유지합니다. 교체 후 설정 확인에 실패하면 자동 복구합니다. 재시작 중에는 잠시 연결이 끊깁니다.',
+          'Keep local models, accounts and device connections. If settings cannot be verified after the restart, recover the previous state automatically. Expect a short interruption.',
         ),
-        'attention',
       ),
       row(t('동봉 서버 이미지', 'Bundled image'), s.bundle),
       input(
@@ -1816,8 +1843,23 @@
         field(205),
       ),
       buttons(
-        act(t('이전 버전 복구…', 'Roll back…'), 217, 'danger'),
+        act(t('이전 이미지로 전환…', 'Previous image…'), 217),
         act(t('백업 후 업데이트…', 'Back up and update…'), 216, 'main', () => ({ 205: value(205) })),
+      ),
+      section(
+        t('고급 · 백업 당시 설정까지 복원', 'Advanced · Restore backed-up settings'),
+        div(
+          '',
+          box(
+            t('이미지와 데이터 전체 복원', 'Restore image and data'),
+            t(
+              '백업 이후에 추가한 모델과 로그인, 기기 설정이 사라질 수 있습니다. 현재 연결을 유지하려면 위의 이전 이미지로 전환을 사용하세요.',
+              'Models, logins and settings added since the backup may be lost. To keep your current connections, use Previous image above.',
+            ),
+            'attention',
+          ),
+          buttons(act(t('전체 복원…', 'Full restore…'), 580, 'danger')),
+        ),
       ),
       section(
         t('Linux 호스트의 CLI', 'Linux host CLI'),

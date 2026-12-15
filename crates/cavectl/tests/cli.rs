@@ -23,6 +23,15 @@ struct Sandbox {
     home: PathBuf,
     bin: PathBuf,
 }
+fn controller_binary() -> PathBuf {
+    let binary = Path::new(env!("CARGO_BIN_EXE_cavectl"));
+    // The build host can be Windows when this test is copied into a Linux sandbox.
+    if binary.is_absolute() {
+        binary.to_path_buf()
+    } else {
+        std::env::current_exe().unwrap().with_file_name("cavectl")
+    }
+}
 impl Sandbox {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
@@ -34,7 +43,7 @@ impl Sandbox {
         if rustix::process::geteuid().is_root() {
             std::os::unix::fs::chown(&home, Some(65534), Some(65534)).unwrap();
         }
-        fs::copy(env!("CARGO_BIN_EXE_cavectl"), bin.join("cavectl")).unwrap();
+        fs::copy(controller_binary(), bin.join("cavectl")).unwrap();
         for binary in ["openssl", "touch", "rm", "mkdir", "ln", "chmod", "cat"] {
             symlink(format!("/usr/bin/{binary}"), bin.join(binary)).unwrap();
         }
@@ -50,8 +59,15 @@ case "$2" in
     echo "FragmentPath=/run/user/$(/usr/bin/id -u)/systemd/generator/$4"
     echo LoadState=loaded
     if test -f "$HOME/active"; then echo ActiveState=active; else echo ActiveState=inactive; fi ;;
-  start) if test -f "$HOME/reject"; then rm "$HOME/reject"; exit 1; fi; touch "$HOME/active" ;;
-  stop) rm -f "$HOME/active" ;;
+  start)
+    if test -f "$HOME/reject"; then rm "$HOME/reject"; exit 1; fi
+    if test -f "$HOME/rewrite-model"; then
+      rm "$HOME/rewrite-model"
+      printf 'replacement' > "$HOME/.local/share/caveman/instances/alpha/state/model"
+      touch "$HOME/.local/share/caveman/instances/alpha/state/incompatible"
+    fi
+    touch "$HOME/active" ;;
+  stop) rm -f "$HOME/active" "$HOME/busy" ;;
   is-active) test -f "$HOME/active" ;;
   daemon-reload|show-environment) ;;
   *) exit 99 ;;
@@ -60,6 +76,17 @@ esac"#,
         script(
             &bin.join("podman"),
             r#"
+if test "$1 $2" = 'exec -i' && test "$4" = '/usr/local/bin/node'; then
+    cat >/dev/null
+    state="$HOME/.local/share/caveman/instances/alpha/state"
+    test -f "$state/maintenance" && test -f "$HOME/active" || exit 31
+    test ! -f "$HOME/probe-failed" || exit 32
+    n=1
+    if test -f "$state/incompatible"; then n=2; fi
+    echo 'connection-check' >> "$HOME/events"
+    printf '{"version":1,"providers":["%064d"],"accounts":[],"clients":[],"shared":true,"settings":"%064d","main":false}\n' "$n" 3
+    exit
+fi
 echo "$*" >> "$HOME/events"
 case "$1 $2" in
   'exec -i') cat > "$HOME/callback" ;;
@@ -149,7 +176,7 @@ fn root_instance_commands_refuse_redirected_home_before_access() {
         &["install", "alpha", "--bind", "127.0.0.1", "--dry-run"],
         &["start", "alpha"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_cavectl"))
+        let output = Command::new(controller_binary())
             .env_clear()
             .env("HOME", temp.path())
             .args(args)
@@ -315,6 +342,91 @@ fn isolated_install_no_clobber_and_rollback() {
 }
 
 #[test]
+fn image_only_rollback_keeps_new_connections_and_rejects_changed_identity() {
+    let s = Sandbox::new();
+    let original = s.install();
+    let pin = original["fingerprint_sha256"].as_str().unwrap();
+    let dir = s.dir();
+    let state = dir.join("state");
+    let devices = fs::read(dir.join("secrets/devices.json")).unwrap();
+    let update = [
+        "update",
+        "alpha",
+        "--image",
+        "ghcr.io/example/caveman:next",
+        "--fingerprint",
+        pin,
+    ];
+    s.output(
+        &[
+            "update",
+            "alpha",
+            "--image",
+            "ghcr.io/example/caveman:other",
+            "--fingerprint",
+            &"a".repeat(64),
+        ],
+        false,
+    );
+    assert!(s.home.join("active").exists() && !state.join("maintenance").exists());
+    assert_eq!(fs::read_dir(dir.join("backups")).unwrap().count(), 0);
+    let same = s.ok(&["update", "alpha", "--fingerprint", pin]);
+    assert_eq!(same["deployment"]["mode"], "unchanged");
+    let next = s.ok(&update);
+    assert_eq!(next["deployment"]["mode"], "preserved");
+    assert_eq!(next["deployment"]["shared"], true);
+    assert_eq!(next["port"], original["port"]);
+    assert_eq!(next["auth"], original["auth"]);
+    fs::write(state.join("model"), "added-after-update").unwrap();
+    let image = s.ok(&["rollback", "alpha", "--image-only", "--fingerprint", pin]);
+    assert_eq!(image["deployment"]["mode"], "preserved");
+    assert_eq!(image["image_id"], original["image_id"]);
+    assert_eq!(image["fingerprint_sha256"], pin);
+    assert_eq!(
+        fs::read_to_string(state.join("model")).unwrap(),
+        "added-after-update"
+    );
+    assert_eq!(fs::read(dir.join("secrets/devices.json")).unwrap(), devices);
+    assert!(!state.join("maintenance").exists());
+    assert!(s.home.join("active").exists());
+}
+
+#[test]
+fn failed_verification_reverts_the_trial_tree_and_keeps_the_service() {
+    let s = Sandbox::new();
+    let old = s.install();
+    let dir = s.dir();
+    let state = dir.join("state");
+    let model = state.join("model");
+    fs::write(&model, "original").unwrap();
+    let original = state.metadata().unwrap().ino();
+    let args = ["update", "alpha", "--image", "ghcr.io/example/caveman:bad"];
+    fs::write(s.home.join("probe-failed"), "").unwrap();
+    let pre = s.output(&args, false);
+    assert!(String::from_utf8_lossy(&pre.stderr).contains("connection preflight failed"));
+    assert!(
+        !fs::read_to_string(s.home.join("events"))
+            .unwrap()
+            .contains("--user stop")
+    );
+    assert!(!state.join("maintenance").exists());
+    fs::remove_file(s.home.join("probe-failed")).unwrap();
+    fs::write(s.home.join("rewrite-model"), "").unwrap();
+    let failed = s.output(&args, false);
+    let error = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        error.contains("OpenCodex connections changed")
+            && error.contains("previous instance restored")
+    );
+    assert_eq!(state.metadata().unwrap().ino(), original);
+    assert_eq!(fs::read_to_string(model).unwrap(), "original");
+    assert!(!state.join("incompatible").exists() && !state.join("maintenance").exists());
+    assert!(s.home.join("active").exists());
+    assert_eq!(fs::read_dir(dir.join("backups")).unwrap().count(), 0);
+    assert_eq!(s.ok(&["status", "alpha"])["image_id"], old["image_id"]);
+}
+
+#[test]
 fn isolated_host_codex_nvm_update() {
     let s = Sandbox::new();
     let mut setup = s.cmd();
@@ -397,7 +509,7 @@ ln -s ../lib/node_modules/@openai/codex/bin/codex.js "$prefix/bin/codex""#,
         bin.join("codex"),
     )
     .unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cavectl"));
+    let mut cmd = Command::new(controller_binary());
     cmd.env_clear().env("HOME", root).env("PATH", &bin).args([
         "host-codex",
         "update",

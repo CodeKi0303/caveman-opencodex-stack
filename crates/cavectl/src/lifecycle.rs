@@ -24,6 +24,7 @@ const CODEX: &str = "/app/node_modules/.bin/codex";
 const SUPERVISOR: &str = "/app/caveman-supervisor";
 const DRAIN_LIMIT: Duration = Duration::from_secs(30 * 60);
 
+mod connections;
 mod deletion;
 mod images;
 pub(crate) mod network;
@@ -209,10 +210,14 @@ fn health(paths: &Layout, i: &Instance) -> Result<Value> {
 }
 
 fn ready(paths: &Layout, i: &Instance) -> Result<()> {
+    wait_until_ready(paths, i, false)
+}
+
+fn wait_until_ready(paths: &Layout, i: &Instance, maintenance: bool) -> Result<()> {
     let start = Instant::now();
     loop {
         if checked(pod_exec(&i.name, false).args([SUPERVISOR, "health"])).is_ok()
-            && health(paths, i).is_ok_and(|h| h["maintenance"] == false)
+            && health(paths, i).is_ok_and(|h| h["maintenance"] == maintenance)
         {
             return Ok(());
         }
@@ -225,10 +230,18 @@ fn ready(paths: &Layout, i: &Instance) -> Result<()> {
     }
 }
 
-struct Maintenance(PathBuf);
+struct Maintenance(Option<PathBuf>);
+impl Maintenance {
+    fn retain(mut self) {
+        // An unverified service must not start accepting customer traffic.
+        self.0.take();
+    }
+}
 impl Drop for Maintenance {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if let Some(path) = &self.0 {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -238,7 +251,7 @@ fn drain(paths: &Layout, i: &Instance, force: bool) -> Result<Maintenance> {
     let marker = state.join("maintenance");
     write_new(&marker, b"cavectl\n")
         .context("maintenance marker already present or inaccessible")?;
-    let guard = Maintenance(marker);
+    let guard = Maintenance(Some(marker));
     let start = Instant::now();
     loop {
         let h = health(paths, i)?;
@@ -349,6 +362,13 @@ fn install(paths: &Layout, opts: Install, json: bool) -> Result<()> {
 // Copy the stopped instance's mutable data. Runtime caches, OAuth scratch
 // symlinks and CCR message history never enter rollback archives.
 fn copy_state(source: &Path, target: &Path, rel: &Path) -> Result<()> {
+    copy_tree(source, target, rel, false)
+}
+
+// Build a private working tree for the candidate. Keep the exact original
+// for the automatic recovery path. CCR history is retained in the live copy
+// but never placed into a long-lived backup.
+fn copy_tree(source: &Path, target: &Path, rel: &Path, working: bool) -> Result<()> {
     private_dir(target)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
@@ -356,7 +376,9 @@ fn copy_state(source: &Path, target: &Path, rel: &Path) -> Result<()> {
         let relative = rel.join(entry.file_name());
         if relative == Path::new("maintenance")
             || relative.starts_with("codex/tmp")
-            || relative.to_string_lossy().starts_with("caveman/ccr.db")
+            || (!working
+                && rel == Path::new("caveman")
+                && entry.file_name().as_encoded_bytes().starts_with(b"ccr.db"))
         {
             continue;
         }
@@ -369,7 +391,7 @@ fn copy_state(source: &Path, target: &Path, rel: &Path) -> Result<()> {
             continue;
         }
         if kind.is_dir() {
-            copy_state(&path, &dest, &relative)?;
+            copy_tree(&path, &dest, &relative, working)?;
         } else if kind.is_file() {
             fs::copy(&path, &dest)?;
         } else {
@@ -406,17 +428,47 @@ fn configure(paths: &Layout, i: &Instance) -> Result<()> {
     atomic_write(&paths.unit(&i.name), paths.quadlet(i).as_bytes(), true)?;
     reload()?;
     system("start", &i.name)?;
-    ready(paths, i)
+    wait_until_ready(paths, i, true)
+}
+
+enum Change {
+    Update(Option<String>),
+    PreviousImage,
+    FullRestore,
+}
+
+fn deployed(
+    paths: &Layout,
+    i: &Instance,
+    json: bool,
+    mode: &str,
+    guard: Option<&connections::Guard>,
+) -> Result<()> {
+    if !json {
+        return report(paths, i, false);
+    }
+    let mut row = status(paths, i)?;
+    row["deployment"] =
+        json!({"mode":mode,"providers":guard.map(|g|g.count()),"shared":guard.map(|g|g.shared())});
+    println!("{row}");
+    Ok(())
 }
 
 fn update(
     paths: &Layout,
     current: &Instance,
-    image: Option<String>,
-    rollback: bool,
+    change: Change,
+    fingerprint: Option<String>,
     force: bool,
     json: bool,
 ) -> Result<()> {
+    ensure!(
+        fingerprint.is_none_or(
+            |pin| hex_digest(&pin) && pin.eq_ignore_ascii_case(&current.fingerprint_sha256)
+        ),
+        "Pod identity changed; refresh the Pod list"
+    );
+    let full_restore = matches!(change, Change::FullRestore);
     let name = &current.name;
     let dir = paths.dir(name);
     let state = dir.join("state");
@@ -427,23 +479,7 @@ fn update(
     health(paths, current)?;
     let saved = backups(&dir)?;
     let mut next = current.clone();
-    if rollback {
-        let last = saved.last().context("no known-good backup")?;
-        next = Instance::load(&last.join("instance.json"), name)?;
-        ensure!(
-            next.bind == current.bind
-                && next.port == current.port
-                && next.admin_port == current.admin_port
-                && next.fingerprint_sha256 == current.fingerprint_sha256,
-            "backup does not belong to this installation"
-        );
-        checked(
-            tool("podman")
-                .args(["image", "load", "--input"])
-                .arg(last.join("image.tar")),
-        )?;
-        checked(tool("podman").args(["image", "inspect", &next.image_id]))?;
-    } else {
+    if let Change::Update(image) = change {
         if let Some(image) = image {
             next.image = image;
         }
@@ -453,8 +489,25 @@ fn update(
             "selected image does not support mapped Pod ports"
         );
         if next.image_id == current.image_id && next.image == current.image {
-            return report(paths, current, json);
+            return deployed(paths, current, json, "unchanged", None);
         }
+    } else {
+        let last = saved.last().context("no known-good backup")?;
+        next = Instance::load(&last.join("instance.json"), name)?;
+        ensure!(
+            next.bind == current.bind
+                && next.port == current.port
+                && next.admin_port == current.admin_port
+                && next.auth == current.auth
+                && next.fingerprint_sha256 == current.fingerprint_sha256,
+            "backup does not belong to this installation"
+        );
+        checked(
+            tool("podman")
+                .args(["image", "load", "--input"])
+                .arg(last.join("image.tar")),
+        )?;
+        checked(tool("podman").args(["image", "inspect", &next.image_id]))?;
     }
     let root = dir.join("backups");
     let pending = tempfile::Builder::new()
@@ -477,22 +530,33 @@ fn update(
         &pending.path().join("instance.json"),
         &serde_json::to_vec_pretty(current)?,
     )?;
-    stop(paths, current, force)?;
-    // Prepare both snapshot and rollback state on this filesystem. Keep the
-    // original tree intact until a replacement is ready to be swapped in.
+    // Drain once. Both the original and trial trees have a maintenance marker
+    // so the public API and dashboard cannot write into an unverified image.
+    let marker = drain(paths, current, force)?;
+    let connections = if full_restore {
+        None
+    } else {
+        Some(connections::Guard::capture(name)?)
+    };
+    system("stop", name)?;
     let old = pending.path().join("state");
     let replacement = pending.path().join("replacement");
     let prep = (|| -> Result<()> {
         copy_state(&state, &old, Path::new(""))?;
-        if rollback {
+        if full_restore {
             let source = saved.last().unwrap().join("state");
             private(&source, true)?;
             copy_state(&source, &replacement, Path::new(""))?;
+        } else {
+            copy_tree(&state, &replacement, Path::new(""), true)?;
         }
+        write_new(&replacement.join("maintenance"), b"cavectl\n")?;
         Ok(())
     })();
     if let Err(e) = prep {
         system("start", name).context("backup failed and the old service could not restart")?;
+        drop(marker);
+        ready(paths, current).context("backup failed and the old service could not restart")?;
         return Err(e.context("state backup failed; original service restarted"));
     }
     // Atomic exchange leaves the exact pre-upgrade tree available for recovery,
@@ -507,42 +571,70 @@ fn update(
         )?;
         Ok(())
     };
-    let mut swapped = false;
+    if let Err(error) = swap(&replacement) {
+        system("start", name)
+            .context("state staging failed and the old service could not restart")?;
+        drop(marker);
+        ready(paths, current)
+            .context("state staging failed and the old service could not restart")?;
+        return Err(error.context("state staging failed; original service restarted"));
+    }
+    // After exchange the temporary directory owns the only untouched tree.
+    // Keep it even if a later operation returns an unexpected error.
+    let keep = pending.keep();
     let deploy = (|| -> Result<()> {
-        if rollback {
-            swap(&replacement)?;
-            swapped = true;
+        configure(paths, &next)?;
+        if let Some(guard) = &connections {
+            guard.verify(name)?;
         }
-        configure(paths, &next)
+        ensure!(
+            health(paths, &next)?["maintenance"] == true,
+            "candidate left maintenance"
+        );
+        Ok(())
     })();
     if let Err(cause) = deploy {
-        let keep = pending.keep();
         let recovery = (|| -> Result<()> {
             system("stop", name)?;
-            if swapped {
-                swap(&replacement)?;
-            } else if !rollback {
-                swap(&old)?;
+            swap(&replacement)?;
+            configure(paths, current)?;
+            if let Some(guard) = &connections {
+                guard.verify(name)?;
             }
-            configure(paths, current)
+            Ok(())
         })();
         if let Err(error) = recovery {
+            marker.retain();
             bail!(
                 "deployment failed ({cause}), recovery failed ({error}), retained data in {}",
                 keep.display()
             );
         }
+        drop(marker);
+        ready(paths, current).context("recovery failed the final availability check")?;
         fs::remove_dir_all(keep)?;
         return Err(cause.context("deployment failed, previous instance restored"));
     }
-    if swapped {
-        fs::remove_dir_all(&replacement)?;
-    }
-    fs::rename(pending.keep(), &snapshot)?;
+    // Keep the recovery source until validation has finished. Never let a
+    // cleanup error automatically discard the pending last-known-good files.
+    fs::remove_dir_all(&replacement)?;
+    fs::rename(keep, &snapshot)?;
+    drop(marker);
+    ready(paths, &next)?;
     for obsolete in saved.iter().rev().skip(1) {
         fs::remove_dir_all(obsolete)?;
     }
-    report(paths, &next, json)
+    deployed(
+        paths,
+        &next,
+        json,
+        if full_restore {
+            "restored"
+        } else {
+            "preserved"
+        },
+        connections.as_ref(),
+    )
 }
 
 fn doctor(paths: &Layout, json: bool) -> Result<()> {
@@ -686,10 +778,35 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
             remove_image,
         } => deletion::delete(&paths, &name, &confirm, &fingerprint, remove_image, json),
         Action::Doctor => doctor(&paths, json),
-        Action::Update { name, image, force } => {
-            update(&paths, &paths.read(&name)?, image, false, force, json)
-        }
-        Action::Rollback { name } => update(&paths, &paths.read(&name)?, None, true, false, json),
+        Action::Update {
+            name,
+            image,
+            force,
+            fingerprint,
+        } => update(
+            &paths,
+            &paths.read(&name)?,
+            Change::Update(image),
+            fingerprint,
+            force,
+            json,
+        ),
+        Action::Rollback {
+            name,
+            image_only,
+            fingerprint,
+        } => update(
+            &paths,
+            &paths.read(&name)?,
+            if image_only {
+                Change::PreviousImage
+            } else {
+                Change::FullRestore
+            },
+            fingerprint,
+            false,
+            json,
+        ),
         Action::Start { ref name } | Action::Restart { ref name } | Action::Stop { ref name } => {
             let i = paths.read(name)?;
             if !matches!(cli.action, Action::Stop { .. }) {
@@ -793,7 +910,20 @@ mod snapshot_tests {
         let listener = UnixListener::bind(&socket)?;
         fs::write(run.join("keep"), b"persist")?;
         let out = t.path().join("snapshot");
+        fs::write(source.join("caveman/ccr.db"), b"volatile")?;
+        fs::write(source.join("caveman/ccr.db-wal"), b"volatile")?;
+        fs::write(source.join("maintenance"), b"maintenance")?;
         copy_state(&source, &out, Path::new(""))?;
+        assert!(!out.join("caveman/ccr.db").exists() && !out.join("caveman/ccr.db-wal").exists());
+        assert!(!out.join("maintenance").exists());
+        let working = t.path().join("candidate");
+        copy_tree(&source, &working, Path::new(""), true)?;
+        assert!(
+            working.join("caveman/ccr.db").is_file()
+                && working.join("caveman/ccr.db-wal").is_file()
+        );
+        fs::write(working.join("caveman/ccr.db"), b"new")?;
+        assert_eq!(fs::read(source.join("caveman/ccr.db"))?, b"volatile");
         assert!(!out.join("caveman/run/native.sock").try_exists()?);
         assert!(fs::read(out.join("caveman/run/keep"))? == b"persist");
         assert!(socket.symlink_metadata()?.file_type().is_socket());

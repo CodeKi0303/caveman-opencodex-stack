@@ -117,6 +117,14 @@ pub(crate) fn failure(
             "SSH 연결 성공. 이 계정에서 cavectl을 찾지 못했습니다. Pod 소유자 계정과 ~/.local/bin 설치를 확인하세요.",
             "SSH connected, but cavectl is missing. Check the Pod owner's account and ~/.local/bin installation.",
         ),
+        _ if matches!(action, Action::Update | Action::Rollback)
+            && message.contains("Pod identity changed") =>
+        {
+            t(
+                "같은 이름의 Pod 인증서가 바뀌었습니다. 이미지를 교체하지 않았습니다. 목록을 갱신하고 대상을 확인하세요.",
+                "Pod identity changed. No image replacement was performed. Refresh the list and verify the target.",
+            )
+        }
         _ if action == Action::Delete && message.contains("selected Pod identity changed") => t(
             "Pod가 변경되어 삭제하지 않았습니다. 목록을 갱신한 뒤 다시 선택하세요.",
             "The selected Pod changed. Refresh the list and select it again.",
@@ -177,11 +185,33 @@ pub(crate) fn failure(
             "Deletion could not be confirmed. Refresh the list and check Pod health and archive permissions.",
         ),
         _ if message.contains("refusing special file in state backup")
-            || message.contains("state backup failed") =>
+            || message.contains("state backup failed")
+            || message.contains("state staging failed; original service restarted") =>
         {
             t(
                 "상태 백업을 완료할 수 없어 업데이트를 중단했습니다. 기존 Pod 상태와 백업 대상의 특수 파일을 확인하세요.",
                 "State backup failed. Check the current Pod and special files in its state directory.",
+            )
+        }
+        _ if message.contains("recovery failed")
+            || message.contains("old service could not restart") =>
+        {
+            t(
+                "이미지 교체와 자동 복구를 모두 확인하지 못했습니다. 다시 설치하지 말고 Pod 상태와 보관된 백업부터 확인하세요.",
+                "Could not verify deployment and recovery. Check Pod status and retained backups before retrying.",
+            )
+        }
+        _ if message.contains("connection preflight failed") => t(
+            "OpenCodex의 기존 연결을 확인할 수 없어 교체를 중단했습니다. Pod는 중지하지 않았습니다. 구성 확인에서 공급자 설정을 점검하세요.",
+            "Unable to verify current OpenCodex connections. The Pod was not stopped. Check the current configuration.",
+        ),
+        _ if message.contains("deployment failed, previous instance restored")
+            && (message.contains("OpenCodex connections changed")
+                || message.contains("cannot verify preserved connections")) =>
+        {
+            t(
+                "새 이미지에서 기존 연결을 확인할 수 없어 이전 이미지와 교체 직전 설정을 자동 복구했습니다. 로컬 모델을 다시 등록할 필요가 없습니다.",
+                "Could not verify the same connections on the new image. The previous image and current settings were restored.",
             )
         }
         _ if message.contains("deployment failed, previous instance restored") => t(
@@ -844,6 +874,83 @@ pub fn pods(host: &str, owner: &str) -> Result<Vec<Pod>> {
     parse_pods(&bytes)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Deployment {
+    Unchanged,
+    Preserved { providers: usize, shared: bool },
+    Restored,
+}
+impl Deployment {
+    pub(crate) fn note(self) -> String {
+        match self {
+            Self::Unchanged => t(
+                "이미 같은 이미지입니다. Pod를 재시작하지 않았습니다.",
+                "Already on this image. No restart was needed.",
+            )
+            .into(),
+            Self::Preserved { providers, shared } => {
+                if shared {
+                    t(&format!("기존 공급자 {providers}개와 공유 로컬 모델 연결 설정을 유지했습니다."),
+                      &format!("Kept {providers} providers, including your shared local model connection.")).to_owned()
+                } else {
+                    t(
+                        &format!("기존 공급자 {providers}개와 기기 연결 설정을 유지했습니다."),
+                        &format!("Kept {providers} providers and this Pod's device settings."),
+                    )
+                    .to_owned()
+                }
+            }
+            Self::Restored => t(
+                "백업 당시 이미지와 설정을 복원했습니다. 계정과 모델을 확인하세요.",
+                "Restored the backed-up image and settings. Check accounts and models.",
+            )
+            .into(),
+        }
+    }
+    fn parse(data: &Value, action: Action, full: bool) -> Result<Self> {
+        match data["mode"].as_str() {
+            Some("unchanged") if action == Action::Update && !full => Ok(Self::Unchanged),
+            Some("preserved") if !full && matches!(action, Action::Update | Action::Rollback) => {
+                Ok(Self::Preserved {
+                    providers: data["providers"]
+                        .as_u64()
+                        .filter(|n| (1..=2048).contains(n))
+                        .context(invalid_reply())? as usize,
+                    shared: data["shared"].as_bool().context(invalid_reply())?,
+                })
+            }
+            Some("restored") if full && action == Action::Rollback => Ok(Self::Restored),
+            _ => bail!("{}", invalid_reply()),
+        }
+    }
+}
+pub(crate) fn deploy(
+    host: &str,
+    owner: &str,
+    command: &str,
+    action: Action,
+    expected: &Pod,
+) -> Result<(Pod, Deployment)> {
+    let pin = expected
+        .fingerprint
+        .as_deref()
+        .filter(|v| admin::fingerprint(v))
+        .context(invalid_reply())?;
+    ensure!(
+        expected.active && matches!(action, Action::Update | Action::Rollback),
+        "{}",
+        invalid_reply()
+    );
+    let full = action == Action::Rollback && !command.ends_with(" --image-only");
+    let command = format!("{command} --fingerprint {pin}");
+    let bytes = crate::bootstrap::maintenance(host, owner, &command, action, &expected.name)?;
+    let row = json(&bytes)?;
+    let pod = Pod::parse(&row)?;
+    ensure!(&pod == expected, "{}", invalid_reply());
+    let result = Deployment::parse(&row["deployment"], action, full)?;
+    Ok((pod, result))
+}
+
 pub fn pod_operation(
     host: &str,
     owner: &str,
@@ -853,14 +960,12 @@ pub fn pod_operation(
 ) -> Result<Pod> {
     use Action::*;
     ensure!(
-        matches!(
-            action,
-            Install | Status | Start | Stop | Restart | Update | Rollback
-        ) && admin::pod(expected)
+        matches!(action, Install | Status | Start | Stop | Restart)
+            && admin::pod(expected)
             && command.starts_with("cavectl "),
         "Invalid Pod operation"
     );
-    let bytes = if matches!(action, Update | Rollback | Status) {
+    let bytes = if action == Status {
         crate::bootstrap::maintenance(host, owner, command, action, expected)?
     } else {
         execute(
@@ -1005,6 +1110,47 @@ pub fn summary(action: Action, owner: &str, bytes: &[u8]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn require_explicit_recovery_and_a_verified_connection_receipt() -> Result<()> {
+        use Action::*;
+        let saved = serde_json::json!({"mode":"preserved","providers":2,"shared":true,"private":"ignore-me"});
+        let full = serde_json::json!({"mode":"restored"});
+        let same = serde_json::json!({"mode":"unchanged"});
+        for action in [Update, Rollback] {
+            let note = Deployment::parse(&saved, action, false)?;
+            assert_eq!(
+                note,
+                Deployment::Preserved {
+                    providers: 2,
+                    shared: true
+                }
+            );
+            assert!(!note.note().contains("ignore-me"));
+            assert!(Deployment::parse(&full, action, false).is_err());
+            assert!(Deployment::parse(&saved, action, true).is_err());
+            assert!(Deployment::parse(&Value::Null, action, false).is_err());
+            assert!(
+                Deployment::parse(
+                    &serde_json::json!({"mode":"preserved","providers":0,"shared":true}),
+                    action,
+                    false
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(
+            Deployment::parse(&full, Rollback, true)?,
+            Deployment::Restored
+        );
+        assert_eq!(
+            Deployment::parse(&same, Update, false)?,
+            Deployment::Unchanged
+        );
+        assert!(Deployment::parse(&full, Update, true).is_err());
+        assert!(Deployment::parse(&same, Rollback, false).is_err());
+        Ok(())
+    }
 
     #[test]
     fn only_the_inspected_ssh_login_can_run_commands() {
