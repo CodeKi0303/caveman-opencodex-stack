@@ -1,0 +1,254 @@
+(() => {
+  'use strict';
+  const root = document.querySelector('#root');
+  const info = { cases: 0, checks: 0, issues: [] };
+  const assert = (v, msg) => {
+    info.checks++;
+    if (!v) throw new Error(msg);
+  };
+  const main = () => root.querySelector('main');
+  function test(name) {
+    info.cases++;
+    const title = main()?.querySelector('h2')?.textContent;
+    if (name) assert(title?.includes(name), 'expected ' + name + ', got ' + title);
+    assert(!!title, 'no title');
+    assert(!/\b(null|undefined|NaN)\b/.test(root.innerText), 'placeholder text on ' + title);
+    const b = root.getBoundingClientRect();
+    for (const x of root.querySelectorAll('div,main,nav,input,span,select,button,header,strong,label')) {
+      if (!x.getClientRects().length) continue;
+      const r = x.getBoundingClientRect();
+      if (
+        r.left < b.left - 2 ||
+        r.right > b.right + 2 ||
+        (!x.matches('input,select') && x.clientWidth > 0 && x.scrollWidth > x.clientWidth + 3)
+      )
+        info.issues.push([b.width, title, x.tagName, x.className, Math.round(r.width), x.scrollWidth]);
+    }
+  }
+  const click = (name, scope = root) => {
+    const target = [...scope.querySelectorAll('button')].find(
+      (el) =>
+        el.getClientRects().length &&
+        (String(el.dataset.action) === String(name) ||
+          el.textContent.trim() === name ||
+          el.getAttribute('aria-label') === name ||
+          (el.classList.contains('choice') && el.innerText.includes(name))),
+    );
+    assert(!!target, 'missing ' + name);
+    assert(!target.disabled, 'disabled ' + name);
+    target.click();
+  };
+  function set(id, v) {
+    const el = root.querySelector('#f' + id);
+    assert(!!el, 'input ' + id);
+    el.value = String(v);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const sent = (cmd) => {
+    const event = window.requests.shift();
+    assert(event?.cmd === cmd, 'action ' + cmd + ' vs ' + event?.cmd);
+    return event.fields;
+  };
+  let epoch = 0;
+  const scene = (page, other = {}) => window.caveman({ ...seed, page, epoch: ++epoch, ...other });
+  const fresh = {
+    profile: null,
+    profiles: [],
+    aliases: ['homebox'],
+    ssh: null,
+    selected: -1,
+    pods: [],
+    group: null,
+    disabled: [228, 458],
+  };
+  const flow = (cmd, page, data = {}) => {
+    const fields = sent(cmd);
+    scene(page, { ...data, busy: true, last: cmd });
+    scene(page, { ...data, last: cmd });
+    return fields;
+  };
+  window.addEventListener('error', (e) => {
+    info.error = e.message;
+  });
+  try {
+    for (const width of [320, 380, 540, 705, 736, 916, 1080]) {
+      root.style.width = width + 'px';
+      scene(16, fresh);
+      test('어떻게 시작할까요');
+      assert(!root.querySelector('nav') && root.querySelectorAll('.choice').length === 2, 'two choices');
+      click('연결 파일로 시작');
+      test('이 PC에 연결할 서버');
+      assert(main().querySelector('input[type=password]'), 'password control');
+      click(101);
+      sent(101);
+      scene(16, { ...fresh, fields: { ...seed.fields, 102: 'fixture.caveconn' } });
+      test('이 PC에 연결할 서버');
+      set(103, 'test-only');
+      click(104);
+      const imported = flow(104, 17);
+      assert(imported[456] && imported[103] === 'test-only', 'Codex only');
+      test('이 PC');
+      assert(!root.innerText.includes('test-only'), 'secret');
+      click('요청 압축');
+      assert(sent(108)[108] === false, 'compression off');
+      scene(17);
+      test('이 PC');
+      click('실제 요청 검사');
+      test('실제 모델');
+      set(576, 'provider/model');
+      click('실제 요청 검사…');
+      assert(flow(513, 17)[576] === 'provider/model', 'explicit model');
+      click('앱 선택');
+      sent(19);
+      scene(19);
+      test('연결할 앱 선택');
+      root.querySelector('#f572').click();
+      click(111);
+      assert(flow(111, 17)[572], 'Claude opt-in');
+      test('이 PC');
+      click('기기 설정');
+      sent(19);
+      scene(19);
+      test('기기 설정');
+      click(489);
+      flow(489, 19);
+      test('기기 설정');
+      click('돌아가기');
+      sent(7);
+      scene(17);
+      click('server');
+      test('작업실 서버');
+      click('서버 전환');
+      sent(18);
+      scene(18);
+      test('서버 전환');
+      click('전환 검토');
+      assert(sent(106)[105] === 'laptop', 'profile name');
+      scene(17);
+      click('add');
+      sent(12);
+      scene(12);
+      test('어떤 기기');
+      click('이 PC의 WSL');
+      flow(301, 12);
+      test('연결할 기기');
+      click('상태 확인');
+      assert(flow(303, 12)[302].startsWith('WSL'), 'WSL target');
+      test('Ubuntu');
+      click('앱 연결');
+      assert(flow(309, 12)[302] === 'WSL · Ubuntu 24.04', 'disconnect target');
+      test('Ubuntu');
+      click('실제 요청 검사');
+      set(575, 'local/model');
+      click('실제 요청 검사…');
+      assert(flow(574, 12)[575] === 'local/model', 'probe');
+      test('Ubuntu');
+      click('add');
+      sent(12);
+      scene(12);
+      click('다른 Linux PC');
+      test('연결할 기기');
+      set(302, 'user@host');
+      click('설치 및 연결…');
+      assert(flow(306, 12)[302] === 'user@host', 'SSH PC');
+      test('user@host');
+      click('models');
+      flow(568, 571);
+      test('모델 및 동기화');
+      click('기본 모델 선택');
+      test('내 기본 모델 선택');
+      set(561, 2);
+      click('내 기본 모델 저장');
+      assert(flow(564, 571)[561] === '2', 'selection');
+      test('모델 및 동기화');
+      click('자동 동기화');
+      assert(flow(564, 571)[563] === false, 'sync off');
+      click('지금 동기화');
+      flow(565, 571);
+      test('모델 및 동기화');
+      main().querySelector('.compact .link')?.click();
+      test('동기화');
+      click('돌아가기');
+      test('모델 및 동기화');
+      click('pod');
+      flow(530, 530);
+      test('Pod 구성');
+      click('Codex 로그인');
+      test('Pod의 Codex 로그인');
+      assert(main().querySelector('.main').disabled, 'confirm ownership');
+      root.querySelector('#f900').click();
+      click('Pod에서 로그인 시작');
+      flow(534, 530);
+      test('브라우저 승인');
+      click(533);
+      flow(533, 530);
+      test('Pod 구성');
+      click('업데이트 확인');
+      test('업데이트 확인');
+      click(536);
+      sent(536);
+      scene(24);
+      test('업데이트 및 복구');
+      click(530);
+      flow(530, 530);
+      click(537);
+      sent(537);
+      scene(531);
+      test('공유 로컬');
+      set(543, 'test-only');
+      set(542, 'https://models.example.org/v1');
+      assert(!document.getElementById('f543').value, 'clear old key');
+      set(543, 'test');
+      click(547);
+      assert(flow(547, 531)[543] === 'test', 'shared key');
+      test('공유 로컬');
+      scene(16, fresh);
+      test('어떻게 시작');
+      click('SSH로 내 서버 준비');
+      sent(8);
+      scene(8, fresh);
+      test('SSH로 서버');
+      set(201, 'lab');
+      click('접속 확인');
+      assert(flow(245, 21, fresh)[201] === 'lab', 'SSH');
+      test('설치 환경');
+      click(231);
+      flow(231, 22, fresh);
+      test('설치할 내용');
+      root.querySelector('#f2250').click();
+      click(212);
+      assert(flow(212, 29)[225] === 'auto', 'auto port');
+      test('연결 확인');
+      click('이 PC 바로 연결…');
+      flow(573, 17);
+      test('이 PC');
+      scene(20);
+      test('내 서버 선택');
+      main().querySelector('button.device').click();
+      assert(sent(7001)[202] === '작업실 서버', 'select pod');
+      scene(20);
+      test('내 서버 선택');
+      for (const page of [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 530, 531, 571]) {
+        scene(page);
+        test();
+        scene(page, { ko: false });
+        test();
+      }
+      scene(17, {
+        profile: {
+          ...seed.profile,
+          url: 'https://a.' + 'verylong'.repeat(20) + '.invalid:18181',
+          recent: ['user@' + 'abcdefghij'.repeat(24)],
+        },
+      });
+      test('이 PC');
+    }
+  } catch (e) {
+    info.error = e.message;
+  }
+  const pre = document.createElement('pre');
+  pre.id = 'completed';
+  pre.textContent = JSON.stringify(info);
+  document.body.append(pre);
+})();

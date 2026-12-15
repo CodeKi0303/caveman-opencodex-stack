@@ -1489,6 +1489,9 @@ pub(super) fn present(h: HWND, page: i32) {
     } else {
         set(h, DESCRIPTION, description)
     }
+    if surface::active() {
+        return;
+    }
     unsafe {
         let mut child = GetWindow(h, GW_CHILD);
         while !child.is_null() {

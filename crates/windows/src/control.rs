@@ -46,6 +46,7 @@ mod pc;
 mod pod;
 use pod::*;
 mod setup;
+mod surface;
 #[cfg(test)]
 mod tests;
 mod win_cli;
@@ -701,7 +702,10 @@ fn task(h: HWND, heading: &str, work: impl FnOnce() -> Completion + Send + 'stat
     unsafe {
         let mut child = GetWindow(h, GW_CHILD);
         while !child.is_null() {
-            if GetDlgCtrlID(child) != OUTPUT && IsWindowEnabled(child) != 0 {
+            if GetDlgCtrlID(child) > 0
+                && GetDlgCtrlID(child) != OUTPUT
+                && IsWindowEnabled(child) != 0
+            {
                 SetPropW(child, wide("Caveman.Enabled").as_ptr(), 1 as _);
                 EnableWindow(child, 0);
             }
@@ -1184,7 +1188,8 @@ fn action(h: HWND, id: i32) -> Result<()> {
                     t("파일을 선택하세요.", "Choose a file.")
                 );
             }
-            if client::is_applied()?
+            if id == ACTIVATE
+                && client::is_applied()?
                 && !confirm(
                     h,
                     t(
@@ -1221,15 +1226,78 @@ fn action(h: HWND, id: i32) -> Result<()> {
                 ),
                 move || {
                     let mut imported = false;
+                    let mut encrypted = Zeroizing::new(Vec::new());
+                    let approved = if id == IMPORT {
+                        use std::io::Read;
+                        std::fs::File::open(&path)?
+                            .take(128 * 1024 + 1)
+                            .read_to_end(&mut encrypted)?;
+                        let (device, server, forward) =
+                            client::inspect_import(&encrypted, &password).map_err(|_| {
+                                anyhow::anyhow!(t(
+                                    "파일 암호 또는 연결 파일을 확인하세요.",
+                                    "Check the file and password."
+                                ))
+                            })?;
+                        ensure!(
+                            !client::profiles()?
+                                .iter()
+                                .any(|p| p.eq_ignore_ascii_case(&device)),
+                            "{}",
+                            t(
+                                "이미 등록된 기기입니다. 저장된 연결에서 선택하세요.",
+                                "Select this existing device under Saved connections."
+                            )
+                        );
+                        let warning = if forward {
+                            t(
+                                "이 서버는 Codex 계정 인증 정보를 전달받습니다. 신뢰하는 서버인지 확인하세요.",
+                                "This server receives Codex credentials. Continue only if you trust it.",
+                            )
+                        } else {
+                            t(
+                                "이 서버에 등록된 계정을 사용합니다.",
+                                "Use the account registered on this Pod.",
+                            )
+                        };
+                        let scope = if codex_only {
+                            "Codex"
+                        } else {
+                            "Codex · Claude"
+                        };
+                        let label = t(
+                            "기존 연결이 있다면 원래 설정을 복원한 뒤 이 PC를 연결할까요?",
+                            "Restore any previous connection and connect this PC?",
+                        );
+                        if !confirm(
+                            owner as HWND,
+                            &format!("{server}\n{device}  ·  {scope}\n\n{warning}\n\n{label}"),
+                        ) {
+                            return Ok((
+                                t(
+                                    "취소했습니다. 연결과 앱 설정을 유지했습니다.",
+                                    "Cancelled. Existing settings were kept.",
+                                )
+                                .into(),
+                                Next::Stay,
+                            ));
+                        }
+                        Some((device, server, forward))
+                    } else {
+                        None
+                    };
                     let result = switch(codex_only, || {
-                        if id == IMPORT {
-                            client::import(&path, &password, |url| {
-                                let warning = t(
-                                    "이 서버는 Codex 계정 인증 정보를 전달받습니다. 신뢰하는 서버에만 허용하세요. 계속할까요?",
-                                    "This server will receive Codex account credentials. Continue only if you trust this server.",
+                        if let Some((device, server, forward)) = approved {
+                            client::import_checked(&encrypted, &password, |p| {
+                                ensure!(
+                                    p.name == device
+                                        && p.url == server
+                                        && (p.mode == "forward") == forward,
+                                    "Connection changed"
                                 );
-                                confirm(owner as HWND, &format!("{url}\n\n{warning}"))
-                            }).inspect(|_| imported=true)
+                                Ok(())
+                            })
+                            .inspect(|_| imported = true)
                         } else {
                             client::activate(&name)
                         }
@@ -1394,6 +1462,15 @@ fn action(h: HWND, id: i32) -> Result<()> {
 
 unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
+        surface::EVENT => surface::pump(h),
+        surface::RENDER => surface::push(h, w != 0),
+        surface::RESIZE => surface::resized(h),
+        WM_SIZE if surface::active() => surface::resize(h),
+        WM_GETMINMAXINFO if surface::active() && l != 0 => unsafe {
+            let limits = &mut *(l as *mut MINMAXINFO);
+            limits.ptMinTrackSize.x = scale(370);
+            limits.ptMinTrackSize.y = scale(490);
+        },
         WM_ERASEBKGND => return 1,
         WM_PAINT => layout::background(h),
         WM_DRAWITEM if l != 0 => {
@@ -1468,9 +1545,29 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             }
             drop(scanned);
             finished(h);
+            surface::finished(h);
+        }
+        WM_TIMER if w == SURFACE_WATCH => {
+            unsafe {
+                KillTimer(h, SURFACE_WATCH);
+            }
+            if surface::active() && !surface::initialized() {
+                surface::restore_native(h);
+                feedback(
+                    h,
+                    t(
+                        "WebView2가 응답하지 않아 기본 제어창을 열었습니다.",
+                        "WebView2 did not respond. Using the classic interface.",
+                    ),
+                    true,
+                );
+            }
         }
         WM_TIMER if w == crate::clipboard::TIMER => crate::clipboard::clear(h),
-        WM_TIMER if !BUSY.load(Ordering::Relaxed) => status_line(h),
+        WM_TIMER if !BUSY.load(Ordering::Relaxed) => {
+            status_line(h);
+            surface::push(h, false);
+        }
         WM_CLOSE if BUSY.load(Ordering::Relaxed) => info(
             h,
             t(
@@ -1508,6 +1605,7 @@ fn font(size: i32, weight: i32) -> HFONT {
         )
     }
 }
+const SURFACE_WATCH: usize = 907;
 pub fn run() {
     if let Some(code) = crate::askpass::dispatch() {
         std::process::exit(code);
@@ -1554,8 +1652,25 @@ pub fn run() {
         .skip(1)
         .any(|arg| arg == "--server-setup");
     show_page(h, if setup_server { REMOTE } else { LOCAL });
+    let modern = if std::env::args_os().skip(1).any(|x| x == "--classic") {
+        false
+    } else if surface::start(h).is_ok() {
+        true
+    } else {
+        info(
+            h,
+            t(
+                "새 화면을 불러올 수 없어 기본 제어창을 엽니다. WebView2 런타임을 확인하세요.",
+                "Unable to start the new interface. Check WebView2. Opening the classic window.",
+            ),
+        );
+        false
+    };
     unsafe {
         SetTimer(h, 1, 2500, None);
+        if modern {
+            SetTimer(h, SURFACE_WATCH, 15_000, None);
+        }
         ShowWindow(h, SW_SHOW);
     }
     if std::env::args_os().skip(1).any(|a| a == "--dashboard") {
@@ -1564,7 +1679,8 @@ pub fn run() {
             feedback(h, &e.to_string(), true)
         }
     }
-    dispatch(h);
+    dispatch(if modern { null_mut() } else { h });
+    surface::shutdown();
     unsafe {
         DeleteObject(form.normal);
         DeleteObject(form.heading);

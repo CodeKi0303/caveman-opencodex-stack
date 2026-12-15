@@ -267,6 +267,23 @@ pub fn window(
                 if class == CONTROL {
                     ShowWindow(existing, SW_RESTORE);
                     SetForegroundWindow(existing);
+                    let mut current = [0u16; 196];
+                    let length =
+                        GetWindowTextW(existing, current.as_mut_ptr(), current.len() as i32);
+                    if length > 0 && String::from_utf16_lossy(&current[..length as usize]) != title
+                    {
+                        info(
+                            existing,
+                            t(
+                                &format!(
+                                    "다른 버전의 제어창이 이미 열려 있습니다.\n\n실행하려는 버전   {title}\n\n기존 창에서 작업을 마친 뒤 제어창만 닫고 다시 실행하세요. 브리지는 그대로 두셔도 됩니다."
+                                ),
+                                &format!(
+                                    "A different Control Room is already open.\n\nRequested   {title}\n\nClose that window after finishing your work, then launch this version again. The Bridge may keep running."
+                                ),
+                            ),
+                        );
+                    }
                 } else {
                     PostMessageW(existing, RELOAD, 0, 0);
                 }

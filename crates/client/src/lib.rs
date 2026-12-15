@@ -336,6 +336,22 @@ pub fn import(
     })
 }
 
+/// Verify a connection envelope before displaying its non-secret destination.
+/// The caller must later submit the same bytes and recheck this identity.
+#[cfg(windows)]
+pub fn inspect_import(data: &[u8], password: &str) -> Result<(String, String, bool)> {
+    use zeroize::Zeroize;
+    ensure!(data.len() as u64 <= MAX_FILE, "Connection file too large");
+    let mut p: Profile = serde_json::from_slice(&open(data, password)?)
+        .map_err(|_| anyhow::anyhow!("Invalid connection profile"))?;
+    let checked = p.validate();
+    p.key.zeroize();
+    p.local_key.zeroize();
+    p.admin_key.zeroize();
+    checked?;
+    Ok((p.name, p.url, p.mode == "forward"))
+}
+
 /// Verify a newly issued, encrypted envelope against the inspected Pod before
 /// saving a credential. The callback must separately approve forwarding.
 pub fn import_checked(
@@ -632,6 +648,26 @@ pub fn diagnostic_catalog(p: &Profile) -> Result<Value> {
 }
 pub fn diagnostic_model() -> Option<String> {
     settings::selected_model()
+}
+/// Desktop summary for the chosen model. Read only the catalog already
+/// saved by this client. No model or account request is issued by opening it.
+#[cfg(windows)]
+pub fn cached_model_summary(p: &Profile, slug: &str) -> Option<Value> {
+    label(&p.name).ok()?;
+    let path = root().ok()?.join(format!("catalog-{}.json", p.name));
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let doc: Value =
+        serde_json::from_reader(fs::File::open(path).ok()?.take(16 * 1024 * 1024)).ok()?;
+    let row = doc["models"]
+        .as_array()?
+        .iter()
+        .find(|x| x["slug"] == slug)?;
+    Some(json!({"context":row["context_window"].as_u64(),
+        "reasoning":row["default_reasoning_level"].as_str().filter(|v|
+            v.len()<25 && v.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'))}))
 }
 fn sync_catalog(p: &Profile, required: Option<&str>) -> Result<usize> {
     let mut v = fetch(p, "catalog", 16 * 1024 * 1024)?;

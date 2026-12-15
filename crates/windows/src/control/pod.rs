@@ -25,6 +25,10 @@ pub(super) const SHARED_TEST: i32 = 547;
 pub(super) const SHARED_ADD: i32 = 548;
 pub(super) const SHARED_BACK: i32 = 549;
 pub(super) const SHARED_OPEN: i32 = 550;
+static VERSIONS: Mutex<Option<Value>> = Mutex::new(None);
+pub(super) fn components() -> Option<Value> {
+    VERSIONS.lock().ok()?.clone()
+}
 
 pub(super) fn pair(h: HWND, report: crate::network::Report, allow_web: bool) -> Result<()> {
     use base64::{
@@ -183,6 +187,7 @@ pub(super) fn pair(h: HWND, report: crate::network::Report, allow_web: bool) -> 
 }
 
 pub(super) fn reset(h: HWND) {
+    *VERSIONS.lock().unwrap() = None;
     for id in [HUB_STATE, HUB_MODEL, SHARED_URL, SHARED_KEY, SHARED_MODEL] {
         set(h, id, "")
     }
@@ -191,6 +196,7 @@ pub(super) fn reset(h: HWND) {
     }
 }
 pub(super) fn prepare(h: HWND) {
+    *VERSIONS.lock().unwrap() = None;
     let pod = setup::current(h);
     let active = pod
         .as_ref()
@@ -558,8 +564,24 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
                 problem(v["code"].as_str().unwrap_or_default())
             );
             let next = if id == SHOW_COMPONENTS {
+                // Only expose the documented status fields from the pinned Pod.
+                let mut fields = serde_json::Map::new();
+                for k in ["opencodex", "codex", "caveman"] {
+                    fields.insert(k.to_owned(), serde_json::json!(version(&v[k])));
+                }
+                for k in ["login", "mode", "account", "shared", "openai"] {
+                    if v[k].is_boolean()
+                        || v[k].as_str().is_some_and(|s| {
+                            s.len() <= 20 && s.bytes().all(|b| b.is_ascii_alphabetic())
+                        })
+                    {
+                        fields.insert(k.to_owned(), v[k].clone());
+                    }
+                }
+                *VERSIONS.lock().unwrap() = Some(Value::Object(fields));
                 Next::PodSummary(describe(&v))
             } else if id == HUB_LOGOUT {
+                *VERSIONS.lock().unwrap() = None;
                 Next::PodSummary(
                     t(
                         "로그아웃 처리됨 · 계정 상태를 다시 확인하세요.",

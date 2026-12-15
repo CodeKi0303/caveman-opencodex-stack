@@ -17,6 +17,15 @@ pub(super) struct Snapshot {
     pub group: Value,
 }
 static GROUP: Mutex<Option<Snapshot>> = Mutex::new(None);
+pub(super) fn display_group() -> Option<Value> {
+    let profile = client::load().ok()?;
+    GROUP
+        .lock()
+        .ok()?
+        .as_ref()
+        .filter(|g| g.key == identify(&profile))
+        .map(|g| g.group.clone())
+}
 #[cfg(test)]
 pub(super) fn fixture_group(group: Value) -> Snapshot {
     Snapshot {

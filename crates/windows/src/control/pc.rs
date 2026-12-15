@@ -633,6 +633,18 @@ fn provision(
     result
 }
 
+type DeviceReports = std::collections::BTreeMap<String, Value>;
+static REPORTS: Mutex<Option<([u8; 32], DeviceReports)>> = Mutex::new(None);
+pub(super) fn reports(p: &client::Profile) -> DeviceReports {
+    let key: [u8; 32] = Sha256::digest(p.key.as_bytes()).into();
+    REPORTS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|(stored, _)| stored == &key)
+        .map(|(_, records)| records.clone())
+        .unwrap_or_default()
+}
 fn perform(target: &Target, task: Task, requested: &str, p: client::Profile) -> Result<String> {
     let live = client::load()?;
     ensure!(
@@ -676,7 +688,27 @@ fn perform(target: &Target, task: Task, requested: &str, p: client::Profile) -> 
             Target::Wsl(_) => target.title(),
             Target::Ssh(host) => host.clone(),
         };
-        let _ = client::remote_pc::remember(&p, address);
+        let _ = client::remote_pc::remember(&p, address.clone());
+        let mut cached = reports(&p);
+        if reply["configured"] == true {
+            let mut state = serde_json::Map::new();
+            for k in ["verified", "running", "applied", "compression", "response"] {
+                if let Some(flag) = reply[k].as_bool() {
+                    state.insert(k.to_owned(), json!(flag));
+                }
+            }
+            for k in ["models", "local"] {
+                state.insert(k.to_owned(), json!(reply[k].as_u64()));
+            }
+            state.insert(
+                "version".to_owned(),
+                json!(reply["version"].as_str().filter(|s| version_ok(s))),
+            );
+            cached.insert(address, Value::Object(state));
+        } else {
+            cached.remove(&address);
+        }
+        *REPORTS.lock().unwrap() = Some((Sha256::digest(p.key.as_bytes()).into(), cached));
     }
     Ok(summary)
 }

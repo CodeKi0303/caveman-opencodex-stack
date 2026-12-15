@@ -316,6 +316,46 @@ unsafe extern "system" fn form_test_proc(h: HWND, message: u32, w: WPARAM, l: LP
     unsafe { proc(h, message, w, l) }
 }
 
+#[test]
+#[ignore = "WebView2 isolated native/renderer integration. No app settings, login, networking or WSL."]
+fn embedded_control_room() -> Result<()> {
+    ensure!(std::env::var("CAVEMAN_UI_CHECK").as_deref() == Ok("empty-local-profile"));
+    let isolated = PathBuf::from(
+        std::env::var_os("CAVEMAN_CLIENT_HOME").context("isolated profile required")?,
+    );
+    ensure!(isolated.is_absolute() && !isolated.join("active").exists());
+    let _guard = FORM_TEST.lock().unwrap();
+    test_language(true);
+    DPI.store(96, Ordering::Relaxed);
+    let h = window(
+        &format!("Caveman.UI.WebTest.{}", std::process::id()),
+        "Control Room test",
+        Some(form_test_proc),
+        Some((layout::WIDTH, layout::HEIGHT)),
+    )?;
+    assert!(!h.is_null());
+    let mut form = Form {
+        h,
+        normal: font(16, 400),
+        heading: font(16, 650),
+        title: font(26, 700),
+        page: 0,
+    };
+    form.build();
+    check(h, CODEX_ONLY, true);
+    show_page(h, LOCAL);
+    surface::start(h)?;
+    let result = surface::integration(h);
+    surface::shutdown();
+    unsafe {
+        DestroyWindow(h);
+        DeleteObject(form.normal);
+        DeleteObject(form.heading);
+        DeleteObject(form.title);
+    }
+    result
+}
+
 fn exercise_form(ko: bool, dpi: i32) -> Result<()> {
     let h = window(
         &format!(
