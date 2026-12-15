@@ -1,4 +1,4 @@
-"""Create the CaveCodex Hub full Windows ZIP and the Alpha.7 overlay."""
+"""Create the CaveCodex Hub full Windows ZIP and the Alpha.7/Alpha.8 overlay."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -11,8 +11,8 @@ tools = runpy.run_path(str(Path(__file__).with_name("package-quick-setup.py")))
 digest, hashes, include = (tools[k] for k in ("digest", "hashes", "include"))
 require, safe_name = tools["require"], tools["safe_name"]
 PREVIOUS = "a85a2c8dfcbce33af08d9eb460ef66649ae5c92af88ce9b2df653438679aa6b3"
-TAG = "2.0.0-alpha.8"
-PREFIX = "CaveCodex-Hub-Alpha8"
+TAG = "2.0.0-alpha.9"
+PREFIX = "CaveCodex-Hub-Alpha9"
 NAME = "CaveCodex Hub.exe"
 GUIDE = "docs/CAVECODEX-HUB.ko.md"
 
@@ -22,7 +22,7 @@ def build(inputs):
     out = inputs.output.resolve(strict=True)
     folder = out / (PREFIX + "-Windows")
     full = folder.with_suffix(".zip")
-    patch = out / (PREFIX + "-from-Alpha7.zip")
+    patch = out / (PREFIX + "-patch.zip")
     sums = out / (PREFIX + "-SHA256SUMS.txt")
     for item in (folder, full, patch, sums):
         require(not item.exists() and not item.is_symlink(), "Use a new destination")
@@ -36,8 +36,12 @@ def build(inputs):
         require(not any(b in exe.lower() for b in
                         (b":\\users\\", b":/users/", b"winlab-v2\\target", b"approved-owner-link-on-existing-pod",
                          b"fixture-only-test-state", b"caveman_test_cli_bundle")), "Use a remapped release build")
-    for resource in ("src/pc_agent.py", "src/control/surface/app.js", "src/control/surface/app.css",
-                     "src/bootstrap.sh", "assets/hub-64.png"):
+    require(b"CaveCodex.Hub.NativePane.1" in gui, "Missing native Windows interface")
+    for exe in (gui, bridge):
+        require(all(flag not in exe for flag in (b"window.caveman", b"caveman://localhost/",
+                                                 b"CreateCoreWebView2EnvironmentWithOptions", b"ICoreWebView2")),
+                "Browser engine in a native executable")
+    for resource in ("src/pc_agent.py", "src/bootstrap.sh", "assets/hub-64.png"):
         require((source / resource).read_bytes() in gui, "Rebuild ControlRoom after editing " + resource)
     for pin in (tools["IMAGE_SHA"], tools["TOOLS_SHA"], *tools["CLI"].values()):
         require(pin.encode() in gui, "Missing package pin")
@@ -45,7 +49,8 @@ def build(inputs):
     require(TAG.encode() in guide, "Verify the Windows guide")
     files = {NAME: gui, "ControlRoom.exe": gui, "Bridge.exe": bridge,
              "CaveCodex Hub.ico": mark, GUIDE: guide, "START-HERE.ko.md": guide}
-    for doc in ("README.md", "CHANGELOG.md", "docs/QUICK-SETUP.ko.md", "docs/V2-WINDOWS.md"):
+    for doc in ("README.md", "CHANGELOG.md", "THIRD_PARTY.md", "docs/CODEX-POOL-OAUTH.ko.md",
+                "docs/QUICK-SETUP.ko.md", "docs/V2-WINDOWS.md"):
         files[doc] = (ROOT / doc).read_bytes().replace(b"\r\n", b"\n")
     with ZipFile(inputs.base) as base:
         prior = hashes(base)
@@ -74,6 +79,13 @@ def build(inputs):
         checks = hashes(overlay)
         require(hashes(archive) == expected == prior | checks and checks.keys() == files.keys(),
                 "Patch and full ZIP content mismatch")
+        dashboards = {k: v for k, v in prior.items() if k.startswith("dashboard/")}
+        require(len(dashboards) == 4 and not set(dashboards).intersection(checks),
+                "Dashboard files must remain unchanged")
+        require(all(digest(folder / k) == v for k, v in dashboards.items()), "Dashboard mismatch")
+        for other in inputs.verify_base:
+            with ZipFile(other) as older:
+                require(hashes(older) | checks == expected, "Patch mismatch: " + other.name)
     with sums.open("x", encoding="utf8", newline="\n") as f:
         for file in (full, patch, folder / NAME, folder / "ControlRoom.exe",
                      folder / "Bridge.exe", folder / "CaveCodex Hub.ico"):
@@ -86,4 +98,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("base", "bin", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
+    parser.add_argument("--verify-base", action="append", default=[], type=Path)
     build(parser.parse_args())

@@ -19,7 +19,7 @@ pub(super) struct Account {
     pub compression: bool,
     pub recent: Vec<String>,
     pub key_id: [u8; 32],
-    public: Value,
+    pub(super) public: Value,
 }
 #[derive(Clone, PartialEq)]
 pub(super) struct View {
@@ -132,11 +132,13 @@ pub(super) fn deliver(h: HWND) {
         || previous.applied != view.applied
         || previous.claude != view.claude
         || previous.saved != view.saved;
-    if *previous != view {
+    let needs_refresh = *previous != view;
+    if needs_refresh {
         replace(view);
         if changed { refresh(h) } else { status_line(h) }
     }
-    // Scope changes invalidate old commands. Cosmetic polling must not
-    // invalidate a click already queued by WebView2.
-    surface::push(h, changed);
+    // Unchanged polls neither rebuild the layout nor touch focused controls.
+    if needs_refresh || surface::cli_changed() {
+        surface::push(h, changed);
+    }
 }

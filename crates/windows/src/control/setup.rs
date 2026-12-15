@@ -880,7 +880,7 @@ pub(super) fn downloaded(h: HWND, path: PathBuf) {
     *FILE.lock().unwrap() = None;
     show_page(h, CONNECT);
     unsafe {
-        SetDlgItemTextW(h, PATH, wide(path).as_ptr());
+        SetWindowTextW(item(h, PATH), wide(path).as_ptr());
         SetFocus(item(h, PASSWORD));
     }
 }

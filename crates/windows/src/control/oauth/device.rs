@@ -1,5 +1,5 @@
 //! Use the installed CLI's account API. It owns the local HTTP listener and
-//! the credential store. No browser cookie or token enters the WebView.
+//! the credential store. No browser cookie or token is sent to the presentation layer.
 use super::*;
 use serde_json::json;
 const FRAME: u64 = 128 * 1024;

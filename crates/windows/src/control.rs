@@ -146,17 +146,17 @@ fn scale(x: i32) -> i32 {
     (x * DPI.load(Ordering::Relaxed) + 48) / 96
 }
 fn item(h: HWND, id: i32) -> HWND {
-    unsafe { GetDlgItem(h, id) }
+    surface::field(h, id)
 }
 fn set(h: HWND, id: i32, value: &str) {
     unsafe {
-        SetDlgItemTextW(h, id, wide(value).as_ptr());
+        SetWindowTextW(item(h, id), wide(value).as_ptr());
     }
 }
 fn text(h: HWND, id: i32) -> String {
     unsafe {
         let mut buffer = Zeroizing::new(vec![0u16; GetWindowTextLengthW(item(h, id)) as usize + 1]);
-        let n = GetDlgItemTextW(h, id, buffer.as_mut_ptr(), buffer.len() as i32);
+        let n = GetWindowTextW(item(h, id), buffer.as_mut_ptr(), buffer.len() as i32);
         String::from_utf16_lossy(&buffer[..n as usize])
     }
 }
@@ -693,7 +693,7 @@ fn choose(h: HWND) {
     };
     if unsafe { GetOpenFileNameW(&mut open) } != 0 {
         unsafe {
-            SetDlgItemTextW(h, PATH, path.as_ptr());
+            SetWindowTextW(item(h, PATH), path.as_ptr());
             SetFocus(item(h, PASSWORD));
         }
     }
@@ -709,7 +709,7 @@ fn task(h: HWND, heading: &str, work: impl FnOnce() -> Completion + Send + 'stat
     unsafe {
         let mut child = GetWindow(h, GW_CHILD);
         while !child.is_null() {
-            if GetDlgCtrlID(child) > 0
+            if (1..8000).contains(&GetDlgCtrlID(child))
                 && GetDlgCtrlID(child) != OUTPUT
                 && IsWindowEnabled(child) != 0
             {
@@ -1522,23 +1522,49 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
         WM_SIZE if surface::active() => surface::resize(h),
         WM_GETMINMAXINFO if surface::active() && l != 0 => unsafe {
             let limits = &mut *(l as *mut MINMAXINFO);
-            limits.ptMinTrackSize.x = scale(370);
+            limits.ptMinTrackSize.x = scale(440);
             limits.ptMinTrackSize.y = scale(490);
         },
         WM_ERASEBKGND => return 1,
+        WM_PAINT if surface::active() => surface::paint_host(h),
         WM_PAINT => layout::background(h),
         WM_DRAWITEM if l != 0 => {
             unsafe {
-                layout::draw(h, &*(l as *const _));
+                let draw = &*(l as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT);
+                if surface::active() && draw.CtlID >= 10000 {
+                    surface::draw(draw);
+                } else {
+                    layout::draw(h, draw);
+                }
             }
             return 1;
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => return layout::color(w as HDC, l as HWND),
         WM_COMMAND
+            if surface::active() && (w >> 16) as u32 == BN_SETFOCUS && (w & 0xffff) >= 10000 =>
+        {
+            surface::keyboard_focus((w & 0xffff) as i32);
+        }
+        WM_COMMAND if surface::active() && (w >> 16) as u32 == EN_SETFOCUS => {
+            surface::keyboard_focus((w & 0xffff) as i32);
+        }
+        WM_COMMAND if surface::active() && (w & 0xffff) >= 10000 && (w >> 16) == 0 => {
+            surface::clicked(h, (w & 0xffff) as i32, l as HWND);
+        }
+        WM_COMMAND
+            if surface::active()
+                && ((w >> 16) as u32 == CBN_CLOSEUP
+                    && matches!((w & 0xffff) as i32, DEST | PC_TARGET | CHOOSE_MODEL)
+                    || (w >> 16) as u32 == EN_CHANGE && (w & 0xffff) as i32 == PATH) =>
+        {
+            surface::edited(h)
+        }
+        WM_COMMAND
             if (w & 0xffff) as i32 == PC_TARGET
                 && matches!((w >> 16) as u32, CBN_EDITCHANGE | CBN_SELCHANGE)
                 && !BUSY.load(Ordering::Relaxed) =>
         {
+            surface::edited(h);
             feedback(
                 h,
                 t(
@@ -1553,14 +1579,16 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
                 && matches!((w >> 16) as u32, CBN_EDITCHANGE | CBN_SELCHANGE)
                 && !BUSY.load(Ordering::Relaxed) =>
         {
-            setup::address_changed(h)
+            setup::address_changed(h);
+            surface::edited(h);
         }
         WM_COMMAND
             if (w >> 16) as u32 == EN_CHANGE
                 && (w & 0xffff) as i32 == DELETE_NAME
                 && !BUSY.load(Ordering::Relaxed) =>
         {
-            enable(h, DELETE_CONFIRM, setup::deletion_confirmed(h))
+            enable(h, DELETE_CONFIRM, setup::deletion_confirmed(h));
+            surface::edited(h);
         }
         WM_COMMAND
             if (w >> 16) as u32 == EN_CHANGE
@@ -1573,12 +1601,18 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             set(h, SHARED_KEY, "");
         }
         WM_COMMAND if (w >> 16) as u32 == CBN_SELCHANGE && (w & 0xffff) as i32 == CHOOSE_MODEL => {
-            models::selection(h)
+            models::selection(h);
+            surface::edited(h);
         }
         WM_COMMAND if (w >> 16) as u32 == LBN_SELCHANGE && (w & 0xffff) as i32 == POD => {
             setup::update_selection(h);
             if let Some(pod) = setup::current(h) {
                 feedback(h, &pod.label(), false);
+            }
+        }
+        WM_COMMAND if surface::active() && (w >> 16) == 0 => {
+            if (w & 0xffff) as i32 == IDCANCEL {
+                surface::back(h);
             }
         }
         WM_COMMAND if (w >> 16) == 0 => {
@@ -1600,22 +1634,6 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             drop(scanned);
             finished(h);
             surface::finished(h);
-        }
-        WM_TIMER if w == SURFACE_WATCH => {
-            unsafe {
-                KillTimer(h, SURFACE_WATCH);
-            }
-            if surface::active() && !surface::initialized() {
-                surface::restore_native(h);
-                feedback(
-                    h,
-                    t(
-                        "WebView2가 응답하지 않아 기본 제어창을 열었습니다.",
-                        "WebView2 did not respond. Using the classic interface.",
-                    ),
-                    true,
-                );
-            }
         }
         WM_TIMER if w == crate::clipboard::TIMER => crate::clipboard::clear(h),
         WM_TIMER if w == desktop::TIMER => desktop::schedule(h),
@@ -1675,7 +1693,6 @@ fn font(size: i32, weight: i32) -> HFONT {
         )
     }
 }
-const SURFACE_WATCH: usize = 907;
 pub fn run() {
     if let Some(code) = crate::askpass::dispatch() {
         std::process::exit(code);
@@ -1729,25 +1746,21 @@ pub fn run() {
             let _ = win_cli::login_status(&bin);
         }
     });
-    let modern = if std::env::args_os().skip(1).any(|x| x == "--classic") {
-        false
-    } else if surface::start(h).is_ok() {
-        true
-    } else {
+    let modern = !std::env::args_os().skip(1).any(|x| x == "--classic");
+    if modern && let Err(e) = surface::start(h) {
         info(
             h,
-            t(
-                "새 화면을 불러올 수 없어 기본 제어창을 엽니다. WebView2 런타임을 확인하세요.",
-                "Unable to start the new interface. Check WebView2. Opening the classic window.",
+            &format!(
+                "{}\n{e}",
+                t(
+                    "새 제어창을 열 수 없습니다. 기본 화면으로 전환합니다.",
+                    "Using the basic native layout."
+                )
             ),
         );
-        false
-    };
+    }
     unsafe {
         SetTimer(h, desktop::TIMER, 2500, None);
-        if modern {
-            SetTimer(h, SURFACE_WATCH, 15_000, None);
-        }
         ShowWindow(h, SW_SHOW);
     }
     if std::env::args_os().skip(1).any(|a| a == "--dashboard") {
@@ -1756,7 +1769,12 @@ pub fn run() {
             feedback(h, &e.to_string(), true)
         }
     }
-    dispatch(if modern { null_mut() } else { h });
+    if surface::active() {
+        surface::push(h, true);
+        surface::dispatch(h)
+    } else {
+        dispatch(h)
+    }
     surface::shutdown();
     unsafe {
         DeleteObject(form.normal);

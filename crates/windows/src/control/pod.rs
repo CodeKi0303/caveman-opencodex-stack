@@ -364,7 +364,7 @@ fn version(v: &Value) -> &str {
         .unwrap_or("—")
 }
 // Project only aggregate, typed fields from the pinned Pod. No URI,
-// login challenge, raw reply or individual account identity goes to WebView2.
+// login challenge, raw reply or individual account identity is sent to the presentation layer.
 pub(super) fn remember_components(v: &Value) -> Next {
     let mut fields = serde_json::Map::new();
     for k in ["opencodex", "codex", "caveman"] {

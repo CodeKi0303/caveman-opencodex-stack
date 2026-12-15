@@ -1,10 +1,10 @@
 # CaveCodex Hub
 
-**v2.0.0-alpha.8 · Windows x64 로컬 시험판**
+**v2.0.0-alpha.9 · Windows x64 로컬 시험판**
 
-[기기 연결과 Linux 사용자 그룹 복구](docs/CAVECODEX-HUB.ko.md) · **CaveCodex Hub.exe**를 실행하세요. 기존 프로필과 서비스 경로를 유지합니다. 아래 다운로드 링크는 공개된 Alpha.7에 해당합니다.
+[기기 연결과 Linux 사용자 그룹 복구](docs/CAVECODEX-HUB.ko.md) · **CaveCodex Hub.exe**를 실행하세요. 메인 제어창은 Rust와 Windows 기본 컨트롤을 사용합니다. OpenCodex 원본 대시보드를 열 때만 별도의 WebView2 프로그램을 실행합니다. 기존 프로필과 서비스 경로를 유지합니다. 아래 다운로드 링크는 공개된 Alpha.7에 해당합니다.
 
-[빠른 연결과 기기별 Codex CLI 로그인·업데이트](docs/QUICK-SETUP.ko.md) · 전체 ZIP을 새 폴더에 풀고 **ControlRoom.exe**를 연다. **SSH로 내 서버 준비 → 접속 확인 → 설치하고 이 PC 연결**을 선택한다. 서버가 있으면 **이 PC 연결**을 선택한다. Windows·WSL·Linux x64의 첫 Codex CLI 설치는 동봉한 0.177.4를 사용하며 Node.js나 npm이 필요 없다.
+[빠른 연결과 기기별 Codex CLI 로그인·업데이트](docs/QUICK-SETUP.ko.md) · 전체 ZIP을 새 폴더에 풀고 **CaveCodex Hub.exe**를 연다. **SSH로 내 서버 준비 → 접속 확인 → 설치하고 이 PC 연결**을 선택한다. 서버가 있으면 **이 PC 연결**을 선택한다. Windows·WSL·Linux x64의 첫 Codex CLI 설치는 동봉한 0.177.4를 사용하며 Node.js나 npm이 필요 없다.
 
 [Alpha.7 Windows x64 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.7/caveman-windows-x86_64.zip) · [Alpha.6용 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.7/caveman-windows-alpha6-patch.zip) · [릴리스 및 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.7) · [검증 범위](docs/QUICK-SETUP-VERIFICATION.ko.md)
 
@@ -46,7 +46,7 @@ Alpha.5 설치본에서 넘어올 때는 이전 폴더를 남겨 두고 새 제�
 
 ## Windows ZIP에서 시작하기
 
-압축을 새 폴더에 풀고 동봉한 **START-HERE.ko.md**를 확인한다. 이전 버전의 제어창과 브리지가 실행 중이라면 작업을 저장한 뒤 해당 버전을 종료하고 시험판을 연다.
+압축을 새 폴더에 풀고 동봉한 **START-HERE.ko.md**를 확인한다. 이전 제어창의 작업을 마치고 그 창만 닫은 뒤 시험판을 연다. 실행 중인 브리지는 그대로 둘 수 있다.
 
 - **연결 파일이 있다면** 연결 파일로 시작에서 내 기기의 파일을 고르고 이 PC에 연결한다.
 - **처음 준비한다면** SSH로 내 서버 준비 → 접속 확인 → 설치하고 이 PC 연결을 선택한다. 기본 이름과 빈 포트를 자동으로 고른다. 필요한 경우 고급 설정에서 변경한다.

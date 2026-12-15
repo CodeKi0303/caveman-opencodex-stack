@@ -14,7 +14,18 @@ struct Offer {
 }
 static OFFER: Mutex<Option<Offer>> = Mutex::new(None);
 
-pub(super) fn clear() {
+#[cfg(test)]
+pub(in crate::control) fn fixture_link(pod: ssh::Pod) {
+    *OFFER.lock().unwrap() = Some(Offer {
+        host: "lab@my-linux".into(),
+        owner: "lab".into(),
+        device: "linux-fixture".into(),
+        pod,
+        identity: [0; 32],
+        web: true,
+    });
+}
+pub(in crate::control) fn clear() {
     *OFFER.lock().unwrap() = None;
 }
 pub(in crate::control) fn visible() -> Option<Value> {

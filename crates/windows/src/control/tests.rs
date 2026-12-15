@@ -351,21 +351,29 @@ unsafe extern "system" fn form_test_proc(h: HWND, message: u32, w: WPARAM, l: LP
 }
 
 #[test]
-#[ignore = "WebView2 isolated native/renderer integration. No app settings, login, networking or WSL."]
-fn embedded_control_room() -> Result<()> {
+#[ignore = "Native offline UI test. No login, network, user settings or WSL."]
+fn native_control_room() -> Result<()> {
     ensure!(std::env::var("CAVEMAN_UI_CHECK").as_deref() == Ok("empty-local-profile"));
     let isolated = PathBuf::from(
         std::env::var_os("CAVEMAN_CLIENT_HOME").context("isolated profile required")?,
     );
     ensure!(isolated.is_absolute() && !isolated.join("active").exists());
     let _guard = FORM_TEST.lock().unwrap();
+    for dpi in [96, 120, 144, 192] {
+        exercise_native_window(dpi)?;
+    }
+    Ok(())
+}
+fn exercise_native_window(dpi: i32) -> Result<()> {
     test_language(true);
-    DPI.store(96, Ordering::Relaxed);
+    DPI.store(dpi, Ordering::Relaxed);
+    desktop::replace(desktop::View::read());
+    PAGE.store(LOCAL, Ordering::Relaxed);
     let h = window(
-        &format!("Caveman.UI.WebTest.{}", std::process::id()),
+        &format!("CaveCodex.UI.NativeTest.{}.{dpi}", std::process::id()),
         "Control Room test",
         Some(form_test_proc),
-        Some((layout::WIDTH, layout::HEIGHT)),
+        Some((scale(layout::WIDTH), scale(layout::HEIGHT))),
     )?;
     assert!(!h.is_null());
     let mut form = Form {
@@ -376,10 +384,11 @@ fn embedded_control_room() -> Result<()> {
         page: 0,
     };
     form.build();
+    setup::address_changed(h);
     check(h, CODEX_ONLY, true);
     show_page(h, LOCAL);
     surface::start(h)?;
-    let result = surface::integration(h);
+    let result = surface::tests::integration(h);
     surface::shutdown();
     unsafe {
         DestroyWindow(h);

@@ -4,7 +4,7 @@ The [MIT license](LICENSE) covers this project's original software. Upstream pro
 
 ## Version 2
 
-The portable Windows package includes the Microsoft Edge WebView2 SDK components from [Microsoft.Web.WebView2 1.0.4370.26](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4370.26). The [license](licenses/WebView2/LICENSE.txt) and [notices](licenses/WebView2/NOTICE.txt) accompany the package. The installed WebView2 Runtime is a separate prerequisite.
+The portable Windows package includes the Microsoft Edge WebView2 SDK components from [Microsoft.Web.WebView2 1.0.4370.26](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4370.26). The [license](licenses/WebView2/LICENSE.txt) and [notices](licenses/WebView2/NOTICE.txt) accompany the package. The separate OpenCodex dashboard process uses the installed WebView2 Runtime. The Rust control panel and bridge operate independently of that runtime.
 
 The server image includes Node.js, Bun, OpenCodex, Caveman and the Pod's Codex CLI. The full Quick Setup ZIP also includes the unmodified OpenAI Codex platform archives for x64 Windows and Linux. These retain their bundled notices. Host CLI updates are independent of the server image.
 
