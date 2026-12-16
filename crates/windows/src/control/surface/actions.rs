@@ -86,6 +86,11 @@ pub(super) fn permitted(page: i32, cmd: i32) -> bool {
                     | OUT_AUTO_STOP
                     | PROXY_SAVE
                     | PROXY_UNDO
+                    | CA_PICK
+                    | CA_CLEAR
+                    | CA_APPLY
+                    | CA_ONLY
+                    | CA_REMOVE
             ),
             ISSUE_PAGE => matches!(cmd, ISSUE | UPDATE_ISSUER | BACK_ISSUE),
             TRANSFER => matches!(cmd, DOWNLOAD | ISSUE_MORE),

@@ -29,8 +29,13 @@ pub(crate) enum Change {
     UseProxy([u8; 32]),
     SetProxy([u8; 32]),
     UndoProxy([u8; 32]),
+    ApplyCa([u8; 32]),
+    RemoveCa([u8; 32]),
 }
 impl Change {
+    pub(crate) fn ca(self) -> bool {
+        matches!(self, Self::ApplyCa(_) | Self::RemoveCa(_))
+    }
     pub(crate) fn proxy(self) -> bool {
         matches!(
             self,
@@ -53,6 +58,8 @@ impl Change {
             Self::UseProxy(_) => "use-proxy",
             Self::SetProxy(_) => "set-proxy",
             Self::UndoProxy(_) => "undo-proxy",
+            Self::ApplyCa(_) => "apply-ca",
+            Self::RemoveCa(_) => "remove-ca",
         }
     }
 }
@@ -84,7 +91,10 @@ impl Request<'_> {
         );
         if self.change != Change::Check {
             let permitted = match self.change {
-                Change::BeginProbe(_) | Change::EndProbe(_) => true,
+                Change::BeginProbe(_)
+                | Change::EndProbe(_)
+                | Change::ApplyCa(_)
+                | Change::RemoveCa(_) => true,
                 action if action.proxy() => owner != "root",
                 _ => owner == "root",
             };
@@ -115,6 +125,8 @@ impl Request<'_> {
             | Change::UseProxy(d)
             | Change::SetProxy(d)
             | Change::UndoProxy(d)
+            | Change::ApplyCa(d)
+            | Change::RemoveCa(d)
             | Change::EndProbe(d) => {
                 use std::fmt::Write;
                 args.push(' ');
@@ -172,6 +184,7 @@ pub(crate) struct Report {
 }
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Outbound {
+    pub ca: Option<caveman_pod_proxy::ca::State>,
     pub proxy: Option<caveman_pod_proxy::Plan>,
     pub failure: String,
     pub oauth: bool,
@@ -227,6 +240,11 @@ impl Outbound {
                         && matches!(
                             *s,
                             "cert"
+                                | "expired"
+                                | "future"
+                                | "hostname"
+                                | "revoked"
+                                | "signature"
                                 | "auth"
                                 | "denied"
                                 | "reset"
@@ -310,6 +328,7 @@ impl Outbound {
         }
         Ok(Self {
             proxy: None,
+            ca: None,
             failure: failure.into(),
             oauth,
             auto: auto.into(),
@@ -362,7 +381,123 @@ fn protocol_error() -> &'static str {
     )
 }
 
+fn certificate_failure(message: &str) -> Option<&'static str> {
+    let notes = [
+        (
+            "CA already trusted",
+            "이 CA는 Pod에서 이미 신뢰하고 있습니다. 프록시만 검사하거나 다른 CA를 선택하세요.",
+            "This CA is already trusted. Check the proxy alone or choose another CA.",
+        ),
+        (
+            "CA recovery required",
+            "복구가 끝나지 않았습니다. Pod 상태와 앱에서 추가한 CA를 확인하세요.",
+            "Recovery was not confirmed. Check the Pod and its Hub-managed CA.",
+        ),
+        (
+            "CA restored",
+            "변경 후 검사에 실패해 기존 CA와 프록시 설정을 복원했습니다.",
+            "Verification failed. Restored the prior CA and proxy settings.",
+        ),
+        (
+            "CA settings changed",
+            "Pod 설정 또는 CA가 변경됐습니다. 기존 파일을 유지했습니다. 다시 검사하세요.",
+            "The Pod or CA settings changed. Existing files were preserved. Check again.",
+        ),
+        (
+            "CA already applied",
+            "같은 CA가 이미 적용되어 있습니다.",
+            "This CA is already installed.",
+        ),
+        (
+            "CA expired",
+            "첨부한 CA가 만료됐습니다. 유효한 CA와 서버 시각을 확인하세요.",
+            "The CA has expired. Check the CA and the server clock.",
+        ),
+        (
+            "CA not yet valid",
+            "첨부한 CA의 유효기간이 시작되지 않았습니다. 서버 시각과 시작일을 확인하세요.",
+            "Check the server clock. The CA is not yet valid.",
+        ),
+        (
+            "invalid CA attachment",
+            "공개 CA 파일을 검증하지 못했습니다. 인증서를 다시 선택하세요.",
+            "Could not verify the public CA. Choose the certificate again.",
+        ),
+        (
+            "CA store unavailable",
+            "이 Pod의 기존 인증서 목록을 확인할 수 없습니다. Pod 상태를 확인하세요.",
+            "Could not read this Pod’s current trust store. Check the Pod status.",
+        ),
+        (
+            "CA test cert",
+            "첨부한 CA로 인증서 체인을 검증하지 못했습니다. 조직에서 받은 루트 및 중간 CA를 확인하세요. 설정은 그대로입니다.",
+            "The selected CA could not validate the chain. Check the organization’s root and intermediate CA certificates. Settings unchanged.",
+        ),
+        (
+            "test expired",
+            "접속 대상의 인증서가 만료됐습니다. 서버 시각과 프록시 인증서 유효기간을 확인하세요.",
+            "An upstream certificate expired. Check server time and the proxy certificate’s validity.",
+        ),
+        (
+            "test future",
+            "접속 대상 인증서의 유효기간이 시작되지 않았습니다. 서버 시각을 확인하세요.",
+            "An upstream certificate is not yet valid. Check server time.",
+        ),
+        (
+            "test hostname",
+            "인증서의 이름과 접속 주소가 다릅니다. 프록시 주소와 인증서를 확인하세요.",
+            "The certificate name does not match the destination. Check the proxy address and certificate.",
+        ),
+        (
+            "test signature",
+            "인증서 서명을 검증하지 못했습니다. 인증서 체인과 중복된 CA 이름을 확인하세요.",
+            "The certificate signature could not be verified. Check the chain and duplicate CA names.",
+        ),
+        (
+            "test revoked",
+            "폐기된 인증서입니다. 조직에 새 인증서를 요청하세요.",
+            "A certificate has been revoked. Ask your organization for a replacement.",
+        ),
+        (
+            "CA test dns",
+            "Pod의 DNS 조회가 실패했습니다. 프록시 주소와 DNS를 확인하세요.",
+            "DNS lookup failed. Check the proxy address and DNS.",
+        ),
+        (
+            "CA test denied",
+            "HTTPS 요청이 거부되었습니다. 프록시 정책을 확인하세요. 저장하지 않았습니다.",
+            "HTTPS was denied. Check the proxy policy. Nothing saved.",
+        ),
+        (
+            "CA test auth",
+            "프록시가 인증을 요청했습니다. 첨부한 CA는 저장하지 않았습니다.",
+            "Proxy authentication is required. The CA was not saved.",
+        ),
+        (
+            "CA test reset",
+            "HTTPS 연결이 끊겼습니다. 프록시 경로를 확인하세요. 저장하지 않았습니다.",
+            "The HTTPS connection was reset. Check the proxy route. Nothing saved.",
+        ),
+        (
+            "CA test timeout",
+            "HTTPS 연결 시간이 초과됐습니다. 프록시 포트를 확인하세요. 저장하지 않았습니다.",
+            "HTTPS timed out. Check the proxy port. Nothing saved.",
+        ),
+        (
+            "CA test",
+            "첨부한 CA로 HTTPS 연결을 확인하지 못했습니다. 기존 설정을 유지했습니다.",
+            "HTTPS verification with this CA failed. Existing settings preserved.",
+        ),
+    ];
+    notes
+        .iter()
+        .find_map(|(key, ko, en)| message.contains(key).then(|| t(ko, en)))
+}
+
 fn proxy_failure(message: &str) -> Option<&'static str> {
+    if let Some(reason) = certificate_failure(message) {
+        return Some(reason);
+    }
     let notes = [
         (
             "proxy recovery required",
@@ -381,8 +516,8 @@ fn proxy_failure(message: &str) -> Option<&'static str> {
         ),
         (
             "proxy test cert",
-            "프록시 경로에서 인증서 검증에 실패했습니다. 서버 시각과 조직의 신뢰 인증서를 확인하세요. 설정은 그대로입니다.",
-            "TLS verification failed. Check the server clock and organization CA. Settings unchanged.",
+            "프록시 인증서 체인을 신뢰할 수 없습니다. ‘CA 인증서 첨부’에서 조직의 공개 CA를 선택한 뒤 다시 검사하세요.",
+            "Untrusted proxy certificate chain. Choose Attach CA and select your organization’s public CA before retrying.",
         ),
         (
             "proxy test auth",
@@ -717,10 +852,20 @@ fn decode(req: &Request<'_>, owner: &str, bytes: &[u8]) -> Result<(Vec<u8>, Repo
                 && policy == "owner"
                 && outbound.policy == "owner"
                 && plan.valid()
-                && (req.change == Change::Check || req.change.proxy()),
+                && (req.change == Change::Check || req.change.proxy() || req.change.ca()),
             "{bad}"
         );
         outbound.proxy = Some(plan);
+    }
+    if !row["ca"].is_null() {
+        let state: caveman_pod_proxy::ca::State = serde_json::from_value(row["ca"].clone())
+            .ok()
+            .context(bad)?;
+        ensure!(state.valid() && source_ok && gateway.healthy, "{bad}");
+        outbound.ca = Some(state);
+    }
+    if req.change.ca() {
+        ensure!(changed==0 && outbound.ca.as_ref().is_some_and(|s|s.pins.is_empty()==matches!(req.change,Change::RemoveCa(_))),"{bad}");
     }
     Ok((
         der.clone(),
@@ -760,7 +905,31 @@ pub(crate) fn run(
     change: Change,
     approved: Option<Ipv4Addr>,
 ) -> Result<Report> {
-    run_with_input(host, owner, pod, change, approved, None)
+    run_with_input(host, owner, pod, change, approved, Upload::default())
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Upload<'a> {
+    pub proxy: Option<&'a str>,
+    pub ca: Option<&'a caveman_pod_proxy::ca::Bundle>,
+}
+
+impl Upload<'_> {
+    pub(crate) fn header(self) -> Result<Option<String>> {
+        ensure!(
+            self.proxy
+                .is_none_or(|s| caveman_pod_proxy::endpoint(s).is_ok_and(|v| v == s)),
+            "Invalid proxy selection"
+        );
+        Ok(match self.ca {
+            Some(ca) => Some(format!(
+                "{}\n{}\n",
+                self.proxy.unwrap_or_default(),
+                ca.wire()
+            )),
+            None => self.proxy.map(|s| format!("{s}\n")),
+        })
+    }
 }
 
 pub(crate) fn run_with_input(
@@ -769,11 +938,13 @@ pub(crate) fn run_with_input(
     pod: &Pod,
     change: Change,
     approved: Option<Ipv4Addr>,
-    manual: Option<&str>,
+    upload: Upload<'_>,
 ) -> Result<Report> {
     ensure!(
-        matches!(change, Change::SetProxy(_)) == manual.is_some()
-            && manual.is_none_or(|s| caveman_pod_proxy::endpoint(s).is_ok_and(|v| v == s)),
+        matches!(change, Change::ApplyCa(_)) == upload.ca.is_some()
+            && (matches!(change, Change::ApplyCa(_))
+                || matches!(change, Change::SetProxy(_)) == upload.proxy.is_some())
+            && (owner != "root" || upload.proxy.is_none()),
         "Invalid proxy selection"
     );
     let source = source_for(pod.ip, pod.port).ok().context(t(
@@ -799,8 +970,19 @@ pub(crate) fn run_with_input(
     if change == Change::Check {
         let _ = both(pod, |port, _| tcp(pod.ip, port));
     }
-    let bytes = bootstrap::network(host, owner, &req, manual)?;
+    let bytes = bootstrap::network(host, owner, &req, upload)?;
     let (der, mut report) = decode(&req, owner, &bytes)?;
+    if let Some(ca) = upload.ca {
+        ensure!(
+            report
+                .outbound
+                .ca
+                .as_ref()
+                .is_some_and(|r| r.pins == ca.pins()),
+            "{}",
+            protocol_error()
+        );
+    }
     let client = http_client(&der, source)?;
     let (gateway, admin) = both(pod, |port, admin| probe(&client, &der, pod.ip, port, admin));
     report.gateway.state = gateway;
@@ -831,7 +1013,7 @@ pub(crate) fn lease(
             Change::EndProbe(digest)
         },
     };
-    let raw = bootstrap::network(host, owner, &req, None)?;
+    let raw = bootstrap::network(host, owner, &req, Upload::default())?;
     let v: Value = serde_json::from_slice(&raw).ok().context(invalid())?;
     ensure!(
         v["test_lease"] == true

@@ -124,6 +124,10 @@ fn proxy_fixture(h: HWND) -> Result<()> {
         certificate: vec![8],
         same_source: true,
         outbound: Outbound {
+            ca: Some(caveman_pod_proxy::ca::State {
+                review: [27; 32],
+                pins: vec![],
+            }),
             policy: "owner".into(),
             state: "https".into(),
             auto: "off".into(),
@@ -147,6 +151,18 @@ fn proxy_fixture(h: HWND) -> Result<()> {
     assert!(text(h, OUT_STATE).contains("ECONNRESET"));
     assert!(!format!("{:?}", current().drawings).contains("TCP 443"));
     preview("proxy")?;
+    assert!(enabled(CA_PICK) && !enabled(CA_APPLY) && !enabled(CA_REMOVE));
+    let cert = lan::ca::example_ca();
+    let bundle = caveman_pod_proxy::ca::Bundle::parse(cert.der()).unwrap();
+    lan::ca::fixture(h, bundle.clone())?;
+    push(h, true);
+    check_layout(h);
+    assert!(enabled(CA_APPLY) && enabled(CA_ONLY) && enabled(CA_CLEAR) && !enabled(PROXY_SAVE));
+    assert!(format!("{:?}", current().drawings).contains("Example Office CA"));
+    assert!(!format!("{:?}", current()).contains("BEGIN CERTIFICATE"));
+    preview("ca-attached")?;
+    press(Tap::Run(CA_CLEAR));
+    assert!(!enabled(CA_APPLY) && enabled(PROXY_SAVE));
     assert!(!current().fields.iter().any(|f| f.id == PROXY_URL));
     press(Tap::Fold(5));
     assert!(current().fields.iter().any(|f| f.id == PROXY_URL));
@@ -170,10 +186,20 @@ fn proxy_fixture(h: HWND) -> Result<()> {
     assert!(!enabled(PROXY_SAVE) && text(h, PROXY_URL).is_empty());
     assert!(current().fields.iter().any(|f| f.id == PROXY_URL));
     preview("proxy-manual")?;
+    lan::ca::fixture(h, bundle.clone())?;
+    push(h, true);
+    check_layout(h);
+    assert!(enabled(CA_APPLY) && !enabled(CA_ONLY));
+    press(Tap::Run(OUT_BACK));
+    assert!(lan::ca::summary(&lan::ca::state(h).unwrap()).is_none());
     let file = config::install("lab", "", "http://proxy.example.org:3128").unwrap();
     report.outbound.proxy = Some(config::inspect("lab", &file, ""));
     report.outbound.state = "tls".into();
     report.outbound.status = Some(200);
+    report.outbound.ca = Some(caveman_pod_proxy::ca::State {
+        review: [35; 32],
+        pins: bundle.pins(),
+    });
     report.outbound.failure.clear();
     lan::finished_check(h, Ok(report.clone()));
     start_page(h, NETWORK_PAGE, Screen::Main);
@@ -182,6 +208,8 @@ fn proxy_fixture(h: HWND) -> Result<()> {
     press(Tap::Run(NET_EGRESS));
     check_layout(h);
     assert!(enabled(PROXY_UNDO) && !enabled(PROXY_SAVE));
+    assert!(enabled(CA_PICK) && enabled(CA_REMOVE));
+    assert!(lan::ca::fixture(h, bundle).is_err());
     assert!(!current().fields.iter().any(|f| f.id == PROXY_URL));
     preview("proxy-saved")?;
     report.outbound.proxy = Some(config::inspect("lab", "HTTPS_PROXY=http://manual", ""));

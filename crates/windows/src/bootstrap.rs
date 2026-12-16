@@ -6,8 +6,8 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const ARCHIVE: &str = "caveman-linux-x86_64.tar.gz";
 // Pin the Linux release that ships next to ControlRoom.exe.
-const SHA256: &str = "635f1293a6d9bf2864194a967c3dbb9af0a972050825a9be279cf6b6d5a6f758";
-const CAVECTL_SHA256: &str = "07974e5edbe84f42d74ed34b009767d06e50f864b6aa492c7eb303af4ad00229";
+const SHA256: &str = "47e5cd829e3a4df60a23cb65000360e8820027274026351ccdb45395901a3f24";
+const CAVECTL_SHA256: &str = "de3565efd20e06bc5148b66c6cfe90c3b9a15a7a52d6884ac121251225925b84";
 const ISSUER_SHA256: &str = "f75ffbd56d9b9fdfd0ce70c1cc2f230bb8607c377c191c2ce761ad805cfffccc";
 const SCRIPT: &str = include_str!("bootstrap.sh");
 
@@ -331,7 +331,7 @@ pub(crate) fn network(
     host: &str,
     owner: &str,
     request: &crate::network::Request<'_>,
-    manual: Option<&str>,
+    upload: crate::network::Upload<'_>,
 ) -> Result<Vec<u8>> {
     ensure!(
         admin::destination(host) && !owner.is_empty() && admin::owner(owner),
@@ -347,7 +347,7 @@ pub(crate) fn network(
         &remote,
         "cavectl network",
         admin::Action::Status,
-        manual,
+        upload.header()?,
     )
 }
 
@@ -356,18 +356,17 @@ fn bundle(
     remote: &str,
     command: &str,
     action: admin::Action,
-    manual: Option<&str>,
+    header: Option<String>,
 ) -> Result<Vec<u8>> {
     let mut ssh = ssh::openssh("ssh.exe", host)?;
     ssh.args(["-o", "ControlPath=none", "-T", "--", host, remote])
         .creation_flags(CREATE_NO_WINDOW);
     let mut archive = open_archive()?;
-    let output = if let Some(endpoint) = manual {
+    let output = if let Some(header) = header {
         use std::io::Write;
         ensure!(
-            command == "cavectl network"
-                && caveman_pod_proxy::endpoint(endpoint).is_ok_and(|s| s == endpoint),
-            "Invalid proxy input"
+            command == "cavectl network" && header.len() <= caveman_pod_proxy::ca::MAX_WIRE + 514,
+            "Invalid network input"
         );
         let mut child = ssh
             .stdin(Stdio::piped())
@@ -375,8 +374,9 @@ fn bundle(
             .stderr(Stdio::piped())
             .spawn()?;
         let mut pipe = child.stdin.take().context("SSH input unavailable")?;
-        let sent =
-            writeln!(pipe, "{endpoint}").and_then(|_| std::io::copy(&mut archive, &mut pipe));
+        let sent = pipe
+            .write_all(header.as_bytes())
+            .and_then(|_| std::io::copy(&mut archive, &mut pipe));
         drop(pipe);
         let result = child.wait_with_output()?;
         if result.status.success() {

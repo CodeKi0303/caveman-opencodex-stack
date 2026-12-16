@@ -1,4 +1,4 @@
-"""Create the CaveCodex Hub full Windows ZIP and the Alpha.9 overlay."""
+"""Create the CaveCodex Hub full Windows ZIP and the Alpha.10 overlay."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -10,16 +10,16 @@ ROOT = Path(__file__).resolve().parents[2]
 tools = runpy.run_path(str(Path(__file__).with_name("package-quick-setup.py")))
 digest, hashes, include = (tools[k] for k in ("digest", "hashes", "include"))
 require, safe_name = tools["require"], tools["safe_name"]
-PREVIOUS = "ab7cb20e9848010a2aa5ce3e6115f577839cb5eef7a0f929f6cbd9dd55afa5e8"
-TAG = "2.0.0-alpha.10"
-NEW_TOOLS = "635f1293a6d9bf2864194a967c3dbb9af0a972050825a9be279cf6b6d5a6f758"
-PREFIX = "CaveCodex-Hub-Alpha10"
+PREVIOUS = "6c4d32d8b9a88f49afed0fcff0cd410744adbb4bbc3af056e8baca7cb3eaeede"
+TAG = "2.0.0-alpha.11"
+NEW_TOOLS = "47e5cd829e3a4df60a23cb65000360e8820027274026351ccdb45395901a3f24"
+PREFIX = "CaveCodex-Hub-Alpha11"
 NAME = "CaveCodex Hub.exe"
 GUIDE = "docs/CAVECODEX-HUB.ko.md"
 
 
 def build(inputs):
-    require(digest(inputs.base) == PREVIOUS, "Use the published Alpha.9 Windows ZIP")
+    require(digest(inputs.base) == PREVIOUS, "Use the published Alpha.10 Windows ZIP")
     out = inputs.output.resolve(strict=True)
     folder = out / (PREFIX + "-Windows")
     full = folder.with_suffix(".zip")
@@ -38,13 +38,15 @@ def build(inputs):
                         (b":\\users\\", b":/users/", b"winlab-v2\\target", b"approved-owner-link-on-existing-pod",
                          b"fixture-only-test-state", b"caveman_test_cli_bundle")), "Use a remapped release build")
     require(b"CaveCodex.Hub.NativePane.1" in gui, "Missing native Windows interface")
+    require(b"apply-ca" in gui and b"remove-ca" in gui and "CA 인증서 첨부".encode() in gui,
+            "Missing certificate controls")
     for exe in (gui, bridge):
         require(all(flag not in exe for flag in (b"window.caveman", b"caveman://localhost/",
                                                  b"CreateCoreWebView2EnvironmentWithOptions", b"ICoreWebView2")),
                 "Browser engine in a native executable")
     for resource in ("src/pc_agent.py", "src/bootstrap.sh", "assets/hub-64.png"):
         require((source / resource).read_bytes() in gui, "Rebuild ControlRoom after editing " + resource)
-    require(digest(inputs.linux) == NEW_TOOLS, "Expected Alpha.10 Linux archive")
+    require(digest(inputs.linux) == NEW_TOOLS, "Expected Alpha.11 Linux archive")
     for pin in (tools["IMAGE_SHA"], NEW_TOOLS, *tools["CLI"].values()):
         require(pin.encode() in gui, "Missing package pin")
     guide = (ROOT / GUIDE).read_bytes().replace(b"\r\n", b"\n")
@@ -59,7 +61,7 @@ def build(inputs):
     with ZipFile(inputs.base) as base:
         prior = hashes(base)
         require(prior["server.oci.tar"] == tools["IMAGE_SHA"] and
-                prior[tools["LINUX"]] == tools["TOOLS_SHA"], "Unexpected server files")
+                prior[tools["LINUX"]] == "635f1293a6d9bf2864194a967c3dbb9af0a972050825a9be279cf6b6d5a6f758", "Unexpected server files")
         require(all(prior[k] == v for k, v in tools["CLI"].items()), "Unexpected platform archives")
         expected = prior | {n: sha256(b).hexdigest() for n, b in files.items()}
         folder.mkdir()

@@ -389,3 +389,55 @@ fn proxy_errors_never_display_external_output() {
         assert_ne!(note, failure(b"unknown"));
     }
 }
+
+#[test]
+fn ca_receipts_are_scoped_and_never_echo_a_file_or_raw_failure() {
+    let pod = row(&[1, 2, 3]);
+    let mut req = Request {
+        pod: &pod,
+        source: "192.168.70.153".parse().unwrap(),
+        change: Change::Check,
+    };
+    let ep = json!({"healthy":true,"managed":false,"blocked":false});
+    let state = caveman_pod_proxy::ca::State {
+        review: [4; 32],
+        pins: vec![[3; 32]],
+    };
+    let mut row = json!({"version":1,"pod":"lab","bind":pod.ip,"port":pod.port,"admin_port":pod.admin_port,
+       "client":req.source,"source_match":true,"certificate_der":"010203","changed":0,"owned":0,
+       "fw":"owner","gateway":ep,"admin":ep,"ca":state});
+    for owner in ["owner", "root"] {
+        req.change = Change::ApplyCa([9; 32]);
+        assert!(req.args(owner).unwrap().contains(" apply-ca "));
+        assert_eq!(
+            decode(&req, owner, row.to_string().as_bytes())
+                .unwrap()
+                .1
+                .outbound
+                .ca
+                .as_ref()
+                .unwrap(),
+            &state
+        );
+        req.change = Change::RemoveCa(state.review);
+        assert!(decode(&req, owner, row.to_string().as_bytes()).is_err());
+    }
+    req.change = Change::Check;
+    row["ca"]["pins"] = json!(vec![[3u8; 32], [3u8; 32]]);
+    assert!(decode(&req, "owner", row.to_string().as_bytes()).is_err());
+    row["ca"] = json!(state);
+    row["source_match"] = json!(false);
+    assert!(decode(&req, "owner", row.to_string().as_bytes()).is_err());
+    for cause in [
+        "CA test cert",
+        "CA restored",
+        "CA test hostname",
+        "CA test expired",
+        "CA test future",
+        "CA settings changed",
+    ] {
+        let msg = failure(format!("{cause} hidden-test-path").as_bytes());
+        assert!(!msg.contains("hidden-test-path"));
+        assert_ne!(msg, failure(b"unclassified"));
+    }
+}

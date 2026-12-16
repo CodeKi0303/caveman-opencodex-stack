@@ -25,7 +25,8 @@ alpha6_control=491a5a9ceabc6f7a5eff8e8cd37c56711337a48f7722c40f6421b229af29bb3a
 oauth1_control=515f936abde0fbd41ab5175d6aa9c9dea62fdd4cca4221db5b015a33dae220d8
 preserve1_control=eb80402e731a8e57b1557e038f1da7787b37814c30715dab0a24b4d826a5e0fb
 network1_control=07d4602ac33fd53e8b8b6d2626da1efe3252ab563e92000e77b271921e128763
-recognized_control() { [[ $1 == "$network1_control" || $1 == "$preserve1_control" || $1 == "$oauth1_control" || $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
+alpha10_control=07974e5edbe84f42d74ed34b009767d06e50f864b6aa492c7eb303af4ad00229
+recognized_control() { [[ $1 == "$alpha10_control" || $1 == "$network1_control" || $1 == "$preserve1_control" || $1 == "$oauth1_control" || $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
 case "$mode" in inspect|install|issuer|controller|maintenance) ;; *) exit 2 ;; esac
 fail() { printf 'CAVE2_ERROR|%s\n' "$1"; exit 1; }
 caller=$(id -un) || fail invalid_owner
@@ -130,9 +131,9 @@ checks() {
             installed=$(sha256sum <"$path" | cut -d' ' -f1)
             if [[ $owner_uid == 0 ]] && ! recognized_control "$installed"; then
                 issues+=(cavectl)
-            # Existing Alpha.7–9 personal Pods use this ZIP's verified
+            # Existing Alpha.7–10 personal Pods use this ZIP's verified
             # temporary network tool. Their installed CLI can stay in place.
-            elif [[ $installed != "${tool_digest,,}" && ( $owner_uid == 0 || $installed != "$network1_control" ) ]]; then
+            elif [[ $installed != "${tool_digest,,}" && ( $owner_uid == 0 || $installed != "$network1_control" && $installed != "$alpha10_control" ) ]]; then
                 printf 'CAVE2_CONTROL|legacy\n'
             fi
         fi
@@ -154,10 +155,16 @@ checks() {
 }
 if [[ $mode == inspect ]]; then checks; exit 0; fi
 
-# Only the optional, credential-free manual address precedes an archive.
+# Only public CA data and a credential-free address may precede an archive.
 # Keep proxy values out of the SSH command line and the installed tool environment.
 manual_proxy=
-if [[ $mode == maintenance && ${6:-} == network && ${13:-} == set-proxy ]]; then
+ca_wire=
+if [[ $mode == maintenance && ${6:-} == network && ${13:-} == apply-ca ]]; then
+    IFS= read -r -n 513 manual_proxy || fail command
+    (( ${#manual_proxy} <= 512 && (EUID != 0 || ${#manual_proxy} == 0) )) || fail command
+    IFS= read -r -n 174765 ca_wire || fail command
+    [[ -n $ca_wire && ${#ca_wire} -le 174764 && $ca_wire =~ ^[A-Za-z0-9+/=]+$ ]] || fail command
+elif [[ $mode == maintenance && ${6:-} == network && ${13:-} == set-proxy ]]; then
     (( EUID != 0 )) || fail command
     IFS= read -r -n 513 manual_proxy || fail command
     (( ${#manual_proxy} >= 1 && ${#manual_proxy} <= 512 )) || fail command
@@ -215,6 +222,7 @@ if [[ $mode == maintenance ]]; then
            $7 =~ ^[0-9.]{7,15}$ ]] || fail command
         case "$8" in
             check) [[ $# == 8 ]] || fail command ;;
+            apply-ca|remove-ca) [[ $# == 9 && $9 =~ ^[a-f0-9]{64}$ ]] || fail command ;;
             use-proxy|set-proxy|undo-proxy) [[ $# == 9 && $EUID != 0 && $9 =~ ^[a-f0-9]{64}$ ]] || fail command ;;
             allow-gateway|allow-admin|allow-both|revoke) [[ $# == 8 && $EUID == 0 ]] || fail command ;;
             allow-outbound|enable-outbound-auto|disable-outbound-auto|revoke-outbound) [[ $# == 9 && $EUID == 0 && $9 =~ ^[a-f0-9]{64}$ ]] || fail command ;;
@@ -227,11 +235,12 @@ if [[ $mode == maintenance ]]; then
     fi
     [[ -x $release/bin/cavectl && ! -L $release/bin/cavectl &&
         $(sha256sum <"$release/bin/cavectl" | cut -d' ' -f1) == "${tool_digest,,}" ]] || fail checksum
-    if [[ $1 == network && $EUID != 0 && $8 =~ ^(check|use-proxy|set-proxy|undo-proxy)$ ]]; then
-        hint=${https_proxy:-${HTTPS_PROXY:-${all_proxy:-${ALL_PROXY:-}}}}
+    if [[ $1 == network && ( $8 == apply-ca || $8 == remove-ca || ( $EUID != 0 && $8 =~ ^(check|use-proxy|set-proxy|undo-proxy)$ ) ) ]]; then
+        hint=
+        if (( EUID != 0 )); then hint=${https_proxy:-${HTTPS_PROXY:-${all_proxy:-${ALL_PROXY:-}}}}; fi
         if [[ $hint == *'@'* ]]; then hint='@'; fi
         if (( ${#hint} > 1024 )); then hint=' '; fi
-        printf '%s\0%s\0' "$hint" "$manual_proxy" | env -i "${environment[@]}" "$release/bin/cavectl" "$@" --proxy-input --json
+        printf '%s\0%s\0%s' "$hint" "$manual_proxy" "$ca_wire" | env -i "${environment[@]}" "$release/bin/cavectl" "$@" --proxy-input --json
     else
         env -i "${environment[@]}" "$release/bin/cavectl" "$@" --json </dev/null
     fi

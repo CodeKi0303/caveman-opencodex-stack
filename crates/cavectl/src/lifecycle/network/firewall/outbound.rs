@@ -16,6 +16,7 @@ fn domains(pod: &Instance) -> &'static [&'static str] {
 const PROBE: &str = r#"
 const hosts = __DOMAINS__;
 const expected = "__EXPECTED__";
+const strict=__STRICT__;
 const env = process.env;
 const proxy = env.https_proxy || env.HTTPS_PROXY || env.all_proxy || env.ALL_PROXY;
 const done = (state) => { console.log(state); process.exit(0); };
@@ -44,11 +45,16 @@ try {
   const replies=await Promise.all(hosts.map(host => fetch("https://"+host+"/",
     {method:"HEAD",redirect:"manual",credentials:"omit",signal:AbortSignal.timeout(5500)})));
   if (replies.some(r=>r.status===407)) done("https auth");
-  if (expected && replies.some(r=>r.status<200 || r.status>=400)) done("https denied");
+  if (strict && replies.some(r=>r.status<200 || r.status>=400)) done("https denied");
   done("tls " + replies[0].status);
 } catch (e) {
   const code=String(e?.cause?.code || e?.code || "");
-  const failure=/CERT|ISSUER|VERIFY|SELF_SIGNED/.test(code) ? "cert" :
+  const failure=code==="CERT_HAS_EXPIRED" ? "expired" :
+    code==="CERT_NOT_YET_VALID" ? "future" :
+    code==="ERR_TLS_CERT_ALTNAME_INVALID" ? "hostname" :
+    code==="CERT_REVOKED" ? "revoked" :
+    code==="CERT_SIGNATURE_FAILURE" ? "signature" :
+    /CERT|ISSUER|VERIFY|SELF_SIGNED/.test(code) ? "cert" :
     e?.name==="TimeoutError" || code==="ETIMEDOUT" ? "timeout" :
     code==="ECONNRESET" ? "reset" : code==="ECONNREFUSED" ? "refused" :
     code==="ENOTFOUND" || code==="EAI_AGAIN" ? "resolve" :
@@ -75,20 +81,41 @@ impl Probe {
     }
 }
 fn probe(pod: &Instance) -> Probe {
-    probe_using(pod, None, false)
+    probe_using(pod, None, false, None)
 }
 
 // A trial affects only this one process. The controller never places a
 // proxy URL (or a password) on the Podman command line.
-fn probe_using(pod: &Instance, expected: Option<&str>, inject: bool) -> Probe {
+fn probe_using(
+    pod: &Instance,
+    expected: Option<&str>,
+    inject: bool,
+    ca_path: Option<&str>,
+) -> Probe {
     let digest = expected
         .map(|s| format!("{:x}", Sha256::digest(s.as_bytes())))
         .unwrap_or_default();
     let script = PROBE
         .replace("__DOMAINS__", &json!(domains(pod)).to_string())
-        .replace("__EXPECTED__", &digest);
+        .replace("__EXPECTED__", &digest)
+        .replace(
+            "__STRICT__",
+            if expected.is_some() || ca_path.is_some() {
+                "true"
+            } else {
+                "false"
+            },
+        );
     let mut command = tool("podman");
     command.arg("exec");
+    if let Some(path) = ca_path {
+        command.args([
+            "--env",
+            &format!("NODE_EXTRA_CA_CERTS={path}"),
+            "--env",
+            &format!("SSL_CERT_FILE={path}"),
+        ]);
+    }
     if inject && let Some(address) = expected {
         for key in ["HTTPS_PROXY", "https_proxy"] {
             command.env(key, address).args(["--env", key]);
@@ -106,6 +133,11 @@ fn probe_using(pod: &Instance, expected: Option<&str>, inject: bool) -> Probe {
         "https reset" => Probe::Https("reset"),
         "https timeout" => Probe::Https("timeout"),
         "https cert" => Probe::Https("cert"),
+        "https expired" => Probe::Https("expired"),
+        "https future" => Probe::Https("future"),
+        "https hostname" => Probe::Https("hostname"),
+        "https revoked" => Probe::Https("revoked"),
+        "https signature" => Probe::Https("signature"),
         "https auth" => Probe::Https("auth"),
         "https denied" => Probe::Https("denied"),
         "https settings" => Probe::Https("settings"),
@@ -127,10 +159,27 @@ pub(in crate::lifecycle::network) fn verify_proxy(
     address: &str,
     trial: bool,
 ) -> Result<()> {
-    match probe_using(p, Some(address), trial) {
+    match probe_using(p, Some(address), trial, None) {
         Probe::Tls(200..=399) => Ok(()),
         Probe::Https(reason) => bail!("proxy test {reason}"),
         _ => bail!("proxy test failed"),
+    }
+}
+
+pub(in crate::lifecycle::network) fn verify_ca(
+    p: &Instance,
+    proxy: Option<&str>,
+    file: Option<&str>,
+) -> Result<()> {
+    let path = file
+        .map(|s| format!("/certs/{s}"))
+        .unwrap_or_else(|| "/state/company-ca-bundle.pem".to_owned());
+    match probe_using(p, proxy, file.is_some(), Some(&path)) {
+        Probe::Tls(200..=399) => Ok(()),
+        Probe::Tls(_) => bail!("CA test denied"),
+        Probe::Dns => bail!("CA test dns"),
+        Probe::Https(reason) => bail!("CA test {reason}"),
+        Probe::Unknown => bail!("CA test failed"),
     }
 }
 

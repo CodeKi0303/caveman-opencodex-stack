@@ -5,6 +5,7 @@ use anyhow::anyhow;
 use sha2::{Digest, Sha256};
 use std::{env, fmt::Write as _, net::Ipv4Addr};
 
+mod ca;
 mod firewall;
 mod proxy;
 
@@ -24,6 +25,8 @@ enum Operation {
     UseProxy,
     SetProxy,
     UndoProxy,
+    ApplyCa,
+    RemoveCa,
 }
 
 #[derive(clap::Args)]
@@ -153,10 +156,15 @@ pub(super) fn run(paths: &Layout, r: Request, json: bool) -> Result<()> {
     };
     let mut changed = 0;
     let proxy_change = matches!(r.operation, UseProxy | SetProxy | UndoProxy);
+    let ca_change = matches!(r.operation, ApplyCa | RemoveCa);
     let input = proxy::Input::read(&r, paths.system)?;
-    if proxy_change {
+    if proxy_change || ca_change {
         ensure!(
-            !paths.system && same_source && gateway_ok && json && r.proxy_input,
+            (!paths.system || ca_change && input.manual.is_none())
+                && same_source
+                && gateway_ok
+                && json
+                && r.proxy_input,
             "proxy permission denied"
         );
         proxy::apply(paths, &p, &r, &input)?;
@@ -164,6 +172,9 @@ pub(super) fn run(paths: &Layout, r: Request, json: bool) -> Result<()> {
     }
     let proxy_plan = (!paths.system && same_source && gateway_ok && r.proxy_input)
         .then(|| proxy::describe(paths, &p, &input));
+    let ca_state = (same_source && gateway_ok)
+        .then(|| ca::status(paths, &p).ok())
+        .flatten();
     let admin_ok = p.admin_port.is_some_and(|port| admin_up(paths, &p, port));
     if matches!(r.operation, BeginProbe | EndProbe) {
         ensure!(same_source && json, "network permission denied");
@@ -184,10 +195,10 @@ pub(super) fn run(paths: &Layout, r: Request, json: bool) -> Result<()> {
         AllowOutbound | EnableOutboundAuto | DisableOutboundAuto | RevokeOutbound
     );
     ensure!(
-        (outbound || proxy_change) == r.review.is_some(),
+        (outbound || proxy_change || ca_change) == r.review.is_some(),
         "invalid review scope"
     );
-    if !r.read_only() && !outbound && !proxy_change {
+    if !r.read_only() && !outbound && !proxy_change && !ca_change {
         ensure!(paths.system && same_source, "network permission denied");
         check_snapshot(paths, &r)?;
         let (add, remove) = if r.operation == Revoke {
@@ -248,7 +259,7 @@ pub(super) fn run(paths: &Layout, r: Request, json: bool) -> Result<()> {
                 "source_match":same_source, "certificate_der":der,
                 "fw":state, "gateway":report(false,gateway_ok),
                 "admin":p.admin_port.map(|_|report(true,admin_ok)),
-                "changed":changed,"owned":owned.len(),"outbound":egress, "proxy":proxy_plan,
+                "changed":changed,"owned":owned.len(),"outbound":egress, "proxy":proxy_plan,"ca":ca_state,
             })
         );
     } else {

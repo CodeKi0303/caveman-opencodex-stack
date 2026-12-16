@@ -7,18 +7,35 @@ use zeroize::Zeroizing;
 
 pub(super) struct Input {
     hint: Zeroizing<String>,
-    manual: Option<String>,
+    pub(super) manual: Option<String>,
+    ca: Option<caveman_pod_proxy::ca::Bundle>,
 }
 
-fn decode(buf: &[u8], manual: bool) -> Result<Input> {
+fn decode(buf: &[u8], operation: Operation) -> Result<Input> {
     let mut fields = buf.split(|c| *c == 0);
-    let (Some(host), Some(typed), Some([]), None) =
+    let (Some(host), Some(typed), Some(attachment), None) =
         (fields.next(), fields.next(), fields.next(), fields.next())
     else {
         bail!("invalid proxy input");
     };
+    let ca = if operation == Operation::ApplyCa {
+        use caveman_pod_proxy::ca::{Bundle, Invalid};
+        Some(Bundle::from_wire(attachment).map_err(|e| {
+            anyhow!(match e {
+                Invalid::Expired => "CA expired",
+                Invalid::Future => "CA not yet valid",
+                _ => "invalid CA attachment",
+            })
+        })?)
+    } else {
+        ensure!(attachment.is_empty(), "unexpected CA attachment");
+        None
+    };
+    let manual = !typed.is_empty();
     ensure!(
-        host.len() <= 1024 && typed.len() <= 512 && manual != typed.is_empty(),
+        host.len() <= 1024
+            && typed.len() <= 512
+            && (operation == Operation::ApplyCa || manual == (operation == Operation::SetProxy)),
         "invalid proxy input"
     );
     let hint = Zeroizing::new(std::str::from_utf8(host).unwrap_or(" ").to_owned());
@@ -32,7 +49,7 @@ fn decode(buf: &[u8], manual: bool) -> Result<Input> {
     } else {
         None
     };
-    Ok(Input { hint, manual })
+    Ok(Input { hint, manual, ca })
 }
 
 impl Input {
@@ -41,22 +58,30 @@ impl Input {
             return Ok(Self {
                 hint: Zeroizing::default(),
                 manual: None,
+                ca: None,
             });
         }
         ensure!(
-            !system
-                && matches!(
-                    req.operation,
-                    Operation::Check
-                        | Operation::UseProxy
-                        | Operation::SetProxy
-                        | Operation::UndoProxy
-                ),
+            matches!(req.operation, Operation::ApplyCa | Operation::RemoveCa)
+                || !system
+                    && matches!(
+                        req.operation,
+                        Operation::Check
+                            | Operation::UseProxy
+                            | Operation::SetProxy
+                            | Operation::UndoProxy
+                    ),
             "proxy permission denied"
         );
         let mut buf = Zeroizing::new(Vec::new());
-        io::stdin().take(1539).read_to_end(&mut buf)?;
-        decode(&buf, req.operation == Operation::SetProxy)
+        let limit = if req.operation == Operation::ApplyCa {
+            1538 + caveman_pod_proxy::ca::MAX_WIRE
+        } else {
+            1538
+        };
+        io::stdin().take(limit as u64 + 1).read_to_end(&mut buf)?;
+        ensure!(buf.len() <= limit, "invalid proxy input");
+        decode(&buf, req.operation)
     }
 }
 
@@ -140,14 +165,16 @@ fn restart(paths: &Layout, p: &Instance) -> Result<()> {
 }
 
 pub(super) fn apply(paths: &Layout, p: &Instance, r: &Request, input: &Input) -> Result<()> {
+    let editing_ca = matches!(r.operation, Operation::ApplyCa | Operation::RemoveCa);
     ensure!(
-        !paths.system && !rustix::process::geteuid().is_root(),
+        (editing_ca && input.manual.is_none())
+            || (!paths.system && !rustix::process::geteuid().is_root()),
         "proxy permission denied"
     );
     let old = Snapshot::load(paths, p, input).context("proxy configuration conflict")?;
     let plan = &old.plan;
     ensure!(
-        !matches!(plan.mode, Mode::Conflict | Mode::Custom),
+        editing_ca && input.manual.is_none() || !matches!(plan.mode, Mode::Conflict | Mode::Custom),
         "proxy configuration conflict"
     );
     let key = plan
@@ -157,7 +184,10 @@ pub(super) fn apply(paths: &Layout, p: &Instance, r: &Request, input: &Input) ->
             let _ = write!(s, "{b:02x}");
             s
         });
-    ensure!(r.review.as_deref() == Some(&key), "proxy plan changed");
+    ensure!(
+        editing_ca || r.review.as_deref() == Some(&key),
+        "proxy plan changed"
+    );
     let id = subject(p);
     let endpoint = match r.operation {
         Operation::UseProxy if plan.can_set() => {
@@ -167,19 +197,35 @@ pub(super) fn apply(paths: &Layout, p: &Instance, r: &Request, input: &Input) ->
             Some(input.manual.as_deref().context("invalid proxy input")?)
         }
         Operation::UndoProxy if plan.can_undo() => None,
+        Operation::ApplyCa if plan.can_set() || input.manual.is_none() => input.manual.as_deref(),
+        Operation::RemoveCa => None,
         _ => bail!("proxy configuration conflict"),
     };
     let source = Zeroizing::new(match endpoint {
         Some(addr) => {
             config::install(&id, &old.source, addr).context("proxy configuration conflict")?
         }
+        None if editing_ca => old.source.to_string(),
         None => config::previous(&id, &old.source)
             .context("proxy configuration conflict")?
             .to_owned(),
     });
     let runtime = crate::instance::render_proxy(&source)?;
-    // Check both hosts for pool mode. Nothing is written unless they pass.
-    if let Some(addr) = endpoint {
+    let mut ca = if editing_ca {
+        Some(ca::Update::prepare(
+            paths,
+            p,
+            r,
+            input.ca.as_ref(),
+            endpoint,
+        )?)
+    } else {
+        None
+    };
+    let update_proxy = !editing_ca || endpoint.is_some();
+    if let Some(edit) = &ca {
+        edit.trial(paths, p, endpoint)?;
+    } else if let Some(addr) = endpoint {
         firewall::outbound::verify_proxy(p, addr, true)?;
     }
     let marker = drain(paths, p, false)?;
@@ -194,28 +240,51 @@ pub(super) fn apply(paths: &Layout, p: &Instance, r: &Request, input: &Input) ->
     let conf = dir.join("upstream.env");
     let mut restarted = false;
     let change = (|| -> Result<()> {
-        replace(&conf, &old.source, &source)?;
-        replace(&live, &old.runtime, &runtime)?;
+        if let Some(edit) = &mut ca {
+            edit.check_unchanged(paths, p)?;
+            edit.apply(p)?;
+        }
+        if update_proxy {
+            replace(&conf, &old.source, &source)?;
+            replace(&live, &old.runtime, &runtime)?;
+        }
         restarted = true;
         restart(paths, p)?;
-        if let Some(addr) = endpoint {
+        if let Some(edit) = &ca {
+            edit.verify(paths, p, endpoint)?;
+        } else if let Some(addr) = endpoint {
             firewall::outbound::verify_proxy(p, addr, false)?;
         }
         Ok(())
     })();
     if let Err(cause) = change {
         let recovery = (|| -> Result<()> {
-            restore(&conf, &source, &old.source)?;
-            restore(&live, &runtime, &old.runtime)?;
+            let restore_ca = ca.as_ref().map(|edit| edit.restore(p)).transpose();
+            if update_proxy {
+                let saved = restore(&conf, &source, &old.source);
+                let generated = restore(&live, &runtime, &old.runtime);
+                saved?;
+                generated?;
+            }
+            restore_ca?;
             if restarted {
                 restart(paths, p)?
             }
             Ok(())
         })();
-        recovery.context("proxy recovery required")?;
+        let recovery_note = if editing_ca {
+            "CA recovery required"
+        } else {
+            "proxy recovery required"
+        };
+        recovery.context(recovery_note)?;
         drop(marker);
-        ready(paths, p).context("proxy recovery required")?;
-        return Err(cause.context("proxy restored"));
+        ready(paths, p).context(recovery_note)?;
+        return Err(cause.context(if editing_ca {
+            "CA restored"
+        } else {
+            "proxy restored"
+        }));
     }
     drop(marker);
     ready(paths, p).context("proxy startup check failed")
@@ -226,7 +295,7 @@ mod tests {
     use super::*;
     #[test]
     fn bounded_input_and_manual_validation() {
-        let p = decode(b"http://office:80\0http://other:80\0", true).unwrap();
+        let p = decode(b"http://office:80\0http://other:80\0", Operation::SetProxy).unwrap();
         assert_eq!(p.manual.as_deref(), Some("http://other:80"));
         for bad in [
             b"".as_slice(),
@@ -236,10 +305,10 @@ mod tests {
             b"\0http://127.0.0.1:80\0",
             b"hint\0http://server\0extra",
         ] {
-            assert!(decode(bad, true).is_err());
+            assert!(decode(bad, Operation::SetProxy).is_err());
         }
-        assert!(decode(b"hint\0http://server\0", false).is_err());
-        assert!(decode(b"\0\0", false).is_ok());
+        assert!(decode(b"hint\0http://server\0", Operation::Check).is_err());
+        assert!(decode(b"\0\0", Operation::Check).is_ok());
     }
     #[test]
     fn rollback_respects_an_intervening_edit() {

@@ -1,5 +1,6 @@
 //! A proxy proposed in Hub is deliberately a server address only.
 //! Keep the same parser on the Windows and Linux sides of the SSH connection.
+pub mod ca;
 pub mod config;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

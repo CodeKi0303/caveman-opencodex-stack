@@ -6,6 +6,7 @@ use crate::{
     ssh::Pod,
 };
 use caveman_pod_proxy::{Mode, Plan};
+pub(super) mod ca;
 
 static REPORT: Mutex<Option<Report>> = Mutex::new(None);
 static DEPLOYMENT: Mutex<Option<crate::ssh::Deployment>> = Mutex::new(None);
@@ -17,6 +18,7 @@ pub(super) fn deployment_note() -> Option<String> {
 }
 
 pub(super) fn clear() {
+    ca::clear();
     *DEPLOYMENT.lock().unwrap() = None;
     *REPORT.lock().unwrap() = None
 }
@@ -493,6 +495,7 @@ pub(super) fn check_now(h: HWND, installed: bool) -> Result<()> {
 }
 
 pub(super) fn finished_check(h: HWND, result: Result<Report>) {
+    ca::clear();
     let result = result.and_then(|r| {
         ensure!(
             setup::current(h).as_ref() == Some(&r.pod) && setup::selected(h).is_ok(),
@@ -510,6 +513,18 @@ pub(super) fn finished_check(h: HWND, result: Result<Report>) {
             let review = review_first(&r);
             let outbound_failed = ok && matches!(r.outbound.state.as_str(), "dns" | "https");
             let msg = match r.change {
+                Change::ApplyCa(_) if ok && r.outbound.reachable() => t(
+                    "CA 인증서를 적용하고 이 Pod의 외부 HTTPS 연결을 확인했습니다.",
+                    "Applied the CA and verified outbound HTTPS from this Pod.",
+                ),
+                Change::ApplyCa(_) => t(
+                    "CA 적용 후 연결을 다시 확인하세요.",
+                    "Recheck connectivity after applying the CA.",
+                ),
+                Change::RemoveCa(_) => t(
+                    "이 Pod에 Hub가 추가한 CA를 제거했습니다. 프록시 설정은 유지했습니다.",
+                    "Removed the Hub-managed CA. The proxy settings were kept.",
+                ),
                 Change::UseProxy(_) | Change::SetProxy(_) if ok && r.outbound.reachable() => t(
                     "프록시를 적용하고 Pod를 다시 시작했습니다. 외부 HTTPS 연결이 정상입니다.",
                     "Applied the proxy and restarted the Pod. Outbound HTTPS is working.",
@@ -603,6 +618,7 @@ pub(super) fn finished_check(h: HWND, result: Result<Report>) {
                     r.change,
                     Change::Revoke
                         | Change::UndoProxy(_)
+                        | Change::RemoveCa(_)
                         | Change::AllowOutbound(_)
                         | Change::RevokeOutbound(_)
                         | Change::DisableOutboundAuto(_)
@@ -637,6 +653,7 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
     if PAGE.load(Ordering::Relaxed) == OUTBOUND_PAGE {
         match id {
             OUT_BACK => show_page(h, NETWORK_PAGE),
+            CA_PICK | CA_CLEAR | CA_REMOVE | CA_APPLY | CA_ONLY => ca::handle(h, id)?,
             PROXY_SAVE | PROXY_UNDO => configure_proxy(h, id == PROXY_UNDO)?,
             OUT_RETRY => check_now(h, false)?,
             OUT_ALLOW | OUT_REVOKE | OUT_AUTO | OUT_AUTO_STOP => {
@@ -731,9 +748,17 @@ fn failure_reason(cause: &str) -> &'static str {
             "HTTPS connection reset · ECONNRESET",
         ),
         "cert" => t(
-            "HTTPS 인증서 검증 실패",
-            "HTTPS certificate verification failed",
+            "HTTPS 인증서 체인 확인 실패",
+            "HTTPS certificate chain verification failed",
         ),
+        "expired" => t("외부 인증서 만료", "Upstream certificate expired"),
+        "future" => t(
+            "외부 인증서 유효기간 시작 전",
+            "Upstream certificate not yet valid",
+        ),
+        "hostname" => t("인증서와 접속 주소 불일치", "Certificate name mismatch"),
+        "signature" => t("인증서 서명 오류", "Invalid certificate signature"),
+        "revoked" => t("외부 인증서가 폐기됨", "Upstream certificate revoked"),
         "timeout" => t("HTTPS 연결 시간 초과", "HTTPS timeout"),
         "refused" => t("HTTPS 연결 거부", "HTTPS connection refused"),
         "resolve" => t(
@@ -824,6 +849,14 @@ fn proxy_choice(plan: &Plan, raw: &str, undo: bool) -> Result<(Change, Option<St
 }
 
 fn configure_proxy(h: HWND, undo: bool) -> Result<()> {
+    ensure!(
+        ca::state(h).as_ref().and_then(ca::summary).is_none(),
+        "{}",
+        t(
+            "첨부한 CA를 적용하거나 첨부를 취소하세요.",
+            "Apply or clear the attached CA first."
+        )
+    );
     let target = setup::selected(h)?;
     let r = current(h).context(t("먼저 다시 검사하세요.", "Check again first."))?;
     ensure!(
@@ -869,8 +902,6 @@ fn configure_proxy(h: HWND, undo: bool) -> Result<()> {
     if !confirm(h, &note) {
         return Ok(());
     }
-    clear();
-    show_page(h, NETWORK_PAGE);
     let heading = if undo {
         t(
             "기존 프록시 설정을 복원하고 Pod를 다시 시작합니다.",
@@ -883,17 +914,18 @@ fn configure_proxy(h: HWND, undo: bool) -> Result<()> {
         )
     };
     task(h, heading, move || {
-        Ok((
-            String::new(),
-            Next::Network(Box::new(network::run_with_input(
-                &target.host,
-                &target.owner,
-                &r.pod,
-                change,
-                Some(r.source),
-                manual.as_deref(),
-            ))),
-        ))
+        let report = network::run_with_input(
+            &target.host,
+            &target.owner,
+            &r.pod,
+            change,
+            Some(r.source),
+            network::Upload {
+                proxy: manual.as_deref(),
+                ca: None,
+            },
+        )?;
+        Ok((String::new(), Next::Network(Box::new(Ok(report)))))
     });
     Ok(())
 }

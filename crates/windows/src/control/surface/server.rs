@@ -291,11 +291,11 @@ fn connectivity(f: &mut Flow<'_>) {
     }
     let review = go(
         if out["policy"] == "owner" && lan::proxy(f.h).is_some() {
-            t("프록시 설정", "Proxy settings")
+            t("프록시 및 CA", "Proxy and CA")
         } else if blocked && out["canApply"] == true {
             t("허용 범위 검토", "Review access")
         } else {
-            t("외부 통신 확인", "Review egress")
+            t("외부 통신 및 CA", "Outbound and CA")
         },
         NET_EGRESS,
     );
@@ -376,6 +376,9 @@ fn egress(f: &mut Flow<'_>) {
     f.y += 10;
     if out["policy"] == "owner" {
         personal_proxy(f, blocked_proxy(&out));
+        return;
+    }
+    if certificate(f, false) {
         return;
     }
     let can = ready(f.h, OUT_AUTO);
@@ -460,6 +463,66 @@ fn blocked_proxy(out: &serde_json::Value) -> bool {
     matches!(out["state"].as_str(), Some("dns" | "https"))
 }
 
+fn certificate(f: &mut Flow<'_>, with_proxy: bool) -> bool {
+    let Some(state) = lan::ca::state(f.h) else {
+        if lan::ca::needs_review(f.h) {
+            f.hint(t("CA 파일 상태를 확인할 수 없습니다. 직접 변경한 파일과 권한을 확인한 뒤 다시 검사하세요.",
+              "Cannot verify the Pod’s CA files. Review manual changes and permissions, then recheck."));
+        }
+        return false;
+    };
+    let applied = !state.pins.is_empty();
+    if let Some(info) = lan::ca::summary(&state) {
+        f.row(
+            t("첨부한 공개 CA", "Attached public CA"),
+            &info,
+            vec![
+                go(t("파일 변경…", "Change file…"), CA_PICK).link(),
+                go(t("첨부 취소", "Clear"), CA_CLEAR),
+            ],
+        );
+        let action = if with_proxy {
+            t("프록시와 CA 검사 후 적용…", "Test and apply proxy and CA…")
+        } else {
+            t("CA 검사 후 적용…", "Test and apply CA…")
+        };
+        let mut buttons = Vec::new();
+        if with_proxy {
+            buttons.push(go(t("CA만 적용…", "Apply CA only…"), CA_ONLY).link());
+        }
+        buttons.push(go(action, CA_APPLY).main());
+        f.buttons(buttons);
+        return true;
+    }
+    let mut buttons = vec![go(
+        if applied {
+            t("CA 교체…", "Replace CA…")
+        } else {
+            t("CA 인증서 첨부…", "Attach CA…")
+        },
+        CA_PICK,
+    )];
+    let note = if applied {
+        buttons.push(go(t("CA 제거…", "Remove CA…"), CA_REMOVE).link());
+        format!(
+            "{} · SHA-256  {}…",
+            t(
+                &format!("{}장 적용됨", state.pins.len()),
+                &format!("{} installed", state.pins.len())
+            ),
+            &lan::ca::fingerprint(&state.pins[0])[..17]
+        )
+    } else {
+        t(
+            "조직에서 받은 공개 인증서 · CRT, CER, PEM, DER",
+            "Public CA from your organization · CRT, CER, PEM, DER",
+        )
+        .to_owned()
+    };
+    f.row(t("신뢰할 CA 인증서", "Trusted CA"), &note, buttons);
+    false
+}
+
 fn personal_proxy(f: &mut Flow<'_>, failed: bool) {
     let plan = lan::proxy(f.h);
     let save = ready(f.h, PROXY_SAVE);
@@ -501,6 +564,9 @@ fn personal_proxy(f: &mut Flow<'_>, failed: bool) {
         ));
     } else if undo && let Some(address) = plan.and_then(|p| p.address) {
         f.hint(&address);
+    }
+    if certificate(f, save && !f.field(PROXY_URL).trim().is_empty()) {
+        return;
     }
     let mut choices = vec![go(t("다시 검사", "Recheck"), OUT_RETRY)];
     if save {

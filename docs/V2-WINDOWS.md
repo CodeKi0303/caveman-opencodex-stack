@@ -1,10 +1,12 @@
 # Windows에서 CaveCodex Hub 사용하기
 
-[Alpha.9 시작과 기존 Linux 기기 연결](CAVECODEX-HUB.ko.md) · 기존 ControlRoom.exe도 사용할 수 있습니다.
+[Alpha.11 시작과 기존 Linux 기기 연결](CAVECODEX-HUB.ko.md) · 기존 ControlRoom.exe도 사용할 수 있습니다.
 
 [빠른 연결 안내](QUICK-SETUP.ko.md) · [개인 Pod 설치와 공유 모델](PERSONAL.md)
 
-Alpha.9 메인 화면은 Rust와 Windows 기본 컨트롤로 동작합니다. OpenCodex 대시보드는 별도 실행 파일로 열리며 WebView2를 사용합니다. Windows x64용 `CaveCodex Hub.exe`는 필요할 때 여는 제어창이고 `Bridge.exe`는 트레이에 상주하는 로컬 브리지입니다. 제어창만 닫아도 연결은 유지됩니다. 브리지가 꺼져 있어도 제어창에서 설정을 복원하거나 다시 연결할 수 있습니다.
+Alpha.11 메인 화면은 Rust와 Windows 기본 컨트롤로 동작합니다. OpenCodex 대시보드는 별도 실행 파일로 열리며 WebView2를 사용합니다. Windows x64용 `CaveCodex Hub.exe`는 필요할 때 여는 제어창이고 `Bridge.exe`는 트레이에 상주하는 로컬 브리지입니다. 제어창만 닫아도 연결은 유지됩니다. 브리지가 꺼져 있어도 제어창에서 설정을 복원하거나 다시 연결할 수 있습니다.
+
+프록시 경로에서 인증서 검증이 실패하면 **연결 검사 → 프록시 및 CA → CA 인증서 첨부…**에서 조직의 공개 CA를 선택하세요. [지원 형식, 검사와 복원](CAVECODEX-HUB.ko.md)
 
 ## Codex만 연결할 때 로컬 포트 오류
 
@@ -12,7 +14,7 @@ Alpha.9 메인 화면은 Rust와 Windows 기본 컨트롤로 동작합니다. Op
 
 ## 설치와 제거
 
-- Alpha.9는 전체 ZIP과 기존 Alpha.7 또는 Alpha.8용 패치를 제공합니다. 소스에서 별도 설치형을 만든 경우에만 `ControlRoom-Setup.exe`를 실행합니다. 현재 사용자 계정의 `%LOCALAPPDATA%\Programs\Caveman Control Room`에 설치되며 시작 메뉴에 제어창, 안내서, 제거 바로 가기가 생깁니다. 설치만으로는 앱 설정을 바꾸거나 자동 시작을 등록하지 않습니다.
+- Alpha.11은 전체 ZIP과 기존 Alpha.10용 패치를 제공합니다. 소스에서 별도 설치형을 만든 경우에만 `ControlRoom-Setup.exe`를 실행합니다. 현재 사용자 계정의 `%LOCALAPPDATA%\Programs\Caveman Control Room`에 설치되며 시작 메뉴에 제어창, 안내서, 제거 바로 가기가 생깁니다. 설치만으로는 앱 설정을 바꾸거나 자동 시작을 등록하지 않습니다.
 - 휴대용은 ZIP 파일을 개인 폴더에 풀고 `ControlRoom.exe`를 엽니다. 설치형과 휴대용은 같은 사용자의 프로필과 브리지를 공유합니다. 한 번에 한 배포본만 사용하세요.
 - 왼쪽 아래 **릴리스 보기**를 누르면 기본 브라우저에서 프로젝트의 GitHub 릴리스 페이지가 열립니다. 다운로드와 설치는 직접 진행합니다.
 - 설치형을 업그레이드할 때는 작업을 마치고 제어창을 닫은 다음 새 설치 파일을 실행합니다. 설치 프로그램은 실행 중이던 브리지를 정상 종료하고 파일 교체 후 다시 시작합니다.
@@ -74,7 +76,7 @@ Windows OpenSSH 클라이언트를 준비하고 서버 관리자에게 별도 �
 
 ### 연결 및 방화벽 검사
 
-일반 Linux 계정으로 설치한 Pod는 **내 서버 선택 → 연결 검사 → 프록시 설정**을 사용합니다. SSH 세션에서 감지한 프록시나 직접 입력한 주소를 시험할 수 있습니다. [기존 Pod에 적용하고 복원하기](CAVECODEX-HUB.ko.md)
+일반 Linux 계정으로 설치한 Pod는 **내 서버 선택 → 연결 검사 → 프록시 및 CA**을 사용합니다. SSH 세션에서 감지한 프록시나 직접 입력한 주소를 시험할 수 있습니다. [기존 Pod에 적용하고 복원하기](CAVECODEX-HUB.ko.md)
 
 빠른 연결은 직접 접속한 root 계정의 지원되는 UFW 환경에서 확인한 대상에 한해 필요한 규칙을 설치 승인에 포함합니다. 기존 수동 규칙, 검토 대기 중인 정책과 다른 PC는 변경하지 않습니다. 아래는 **서버 유지보수 → 연결 검사**를 열어 직접 확인하거나 복구하는 절차입니다.
 

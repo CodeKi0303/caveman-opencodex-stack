@@ -182,6 +182,7 @@ fn ready(h: HWND, id: i32) -> bool {
         QUICK_NEW => 212,
         QUICK_EXISTING => TO_NETWORK,
         PC_JOIN => PC_STATUS,
+        CA_PICK | CA_CLEAR | CA_APPLY | CA_ONLY | CA_REMOVE => OUT_RETRY,
         _ => id,
     };
     let hwnd = item(h, id);

@@ -1,7 +1,7 @@
-"""Rebuild the Alpha.10 Linux archive using the published Alpha.9 tools as a base.
+"""Rebuild the Alpha.11 Linux archive using the published Alpha.10 tools as a base.
 
 Use Python 3.11+, the Linux x64 musl release build of cavectl, and the
-Alpha.9 caveman-linux-x86_64.tar.gz. Pin both digests in bootstrap.rs before
+Alpha.10 caveman-linux-x86_64.tar.gz. Pin both digests in bootstrap.rs before
 building the Windows executables. The Pod image and device issuer stay fixed.
 """
 import argparse
@@ -17,11 +17,16 @@ tools = runpy.run_path(str(Path(__file__).with_name("package-quick-setup.py")))
 require, digest, safe_name = (tools[k] for k in ("require", "digest", "safe_name"))
 
 
+BASE_SHA = "635f1293a6d9bf2864194a967c3dbb9af0a972050825a9be279cf6b6d5a6f758"
+BASE_BINARIES = dict(tools["BINARIES"])
+BASE_BINARIES["bin/cavectl"] = "07974e5edbe84f42d74ed34b009767d06e50f864b6aa492c7eb303af4ad00229"
+
+
 def prepare(base, control, output):
-    require(digest(base) == tools["TOOLS_SHA"], "Expected the Alpha.9 Linux archive")
+    require(digest(base) == BASE_SHA, "Expected the Alpha.10 Linux archive")
     binary = control.read_bytes()
     require(binary.startswith(b"\x7fELF\x02\x01") and binary[18:20] == b"\x3e\x00"
-            and b"2.0.0-alpha.10" in binary and b"proxy plan changed" in binary,
+            and b"2.0.0-alpha.11" in binary and b"CA settings changed" in binary,
             "Expected the new Linux x86-64 controller")
     require(not any(p in binary.lower() for p in
                     (b":\\users\\", b":/users/", b"winlab-v2\\target", b"retired-stack-")),
@@ -36,11 +41,11 @@ def prepare(base, control, output):
             safe_name(entry.name)
             require(entry.isreg() and entry.name not in files, "Invalid base entry")
             data = old.extractfile(entry).read()
-            if entry.name in tools["BINARIES"]:
-                require(sha256(data).hexdigest() == tools["BINARIES"][entry.name],
+            if entry.name in BASE_BINARIES:
+                require(sha256(data).hexdigest() == BASE_BINARIES[entry.name],
                         "Unexpected base binary")
             files[entry.name] = (entry.mode, data)
-    require(set(tools["BINARIES"]) <= files.keys(), "Incomplete base archive")
+    require(set(BASE_BINARIES) <= files.keys(), "Incomplete base archive")
     for name, data in changes.items():
         files[name] = (0o755 if name == "bin/cavectl" else 0o644, data)
     content = io.BytesIO()

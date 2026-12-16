@@ -227,6 +227,11 @@ const PC_JOIN: i32 = 588;
 const PROXY_URL: i32 = 589;
 const PROXY_SAVE: i32 = 590;
 const PROXY_UNDO: i32 = 591;
+const CA_PICK: i32 = 592;
+const CA_CLEAR: i32 = 593;
+const CA_APPLY: i32 = 594;
+const CA_REMOVE: i32 = 595;
+const CA_ONLY: i32 = 596;
 const LIVE_ACTIVE: i32 = 513;
 const TO_NETWORK: i32 = 472;
 const NET_PATH: i32 = 473;
@@ -593,6 +598,7 @@ fn show_page(h: HWND, requested: i32) {
             set(h, SHARED_KEY, "");
         }
         if previous == OUTBOUND_PAGE {
+            lan::ca::clear();
             set(h, PROXY_URL, "");
         }
     }
@@ -1196,9 +1202,8 @@ fn action(h: HWND, id: i32) -> Result<()> {
         PORT_FALLBACK | DELETE_IMAGE => {}
         QUICK_CONNECT | TO_NETWORK | NET_BACK | NET_CHECK_SERVICE | NET_CHECK_ADMIN | NET_RETRY
         | NET_ISSUE | NET_ALLOW | NET_REVOKE | NET_EGRESS | NET_LIVE | OUT_ALLOW | OUT_REVOKE
-        | OUT_BACK | OUT_RETRY | OUT_AUTO | OUT_AUTO_STOP | PROXY_SAVE | PROXY_UNDO => {
-            lan::handle(h, id)?
-        }
+        | OUT_BACK | OUT_RETRY | OUT_AUTO | OUT_AUTO_STOP | PROXY_SAVE | PROXY_UNDO | CA_PICK
+        | CA_CLEAR | CA_APPLY | CA_ONLY | CA_REMOVE => lan::handle(h, id)?,
         LIVE_ACTIVE => live::active(h)?,
         UPDATE_ISSUER | ISSUE | ISSUE_PAGE | PODS | REMOTE | SSH_CONNECT | RESUME_SETUP
         | PREP_INSTALL | RECHECK | EDIT_TARGET | REFRESH_PODS | REFRESH_NEW | TO_ISSUE
