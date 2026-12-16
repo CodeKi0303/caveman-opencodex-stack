@@ -1,12 +1,14 @@
 # CaveCodex Hub
 
-**v2.0.0-alpha.9 · Windows x64 프리릴리스**
+**v2.0.0-alpha.10 · Windows x64 프리릴리스**
+
+**Pod에서 HTTPS 연결이 끊길 때** 일반 Linux 계정으로 **내 서버 선택 → 연결 검사 → 프록시 설정 → 검사 후 적용…**을 선택하세요. 임시 검사가 성공해야 해당 Pod에 프록시를 저장합니다. [기존 Pod에서 사용하기](docs/CAVECODEX-HUB.ko.md)
 
 [기기 연결과 Linux 사용자 그룹 복구](docs/CAVECODEX-HUB.ko.md) · **CaveCodex Hub.exe**를 실행하세요. 메인 제어창은 Rust와 Windows 기본 컨트롤을 사용합니다. OpenCodex 원본 대시보드를 열 때만 별도의 WebView2 프로그램을 실행합니다. 기존 프로필과 서비스 경로를 유지합니다.
 
 [빠른 연결과 기기별 Codex CLI 로그인·업데이트](docs/QUICK-SETUP.ko.md) · 전체 ZIP을 새 폴더에 풀고 **CaveCodex Hub.exe**를 연다. **SSH로 내 서버 준비 → 접속 확인 → 설치하고 이 PC 연결**을 선택한다. 서버가 있으면 **이 PC 연결**을 선택한다. Windows·WSL·Linux x64의 첫 Codex CLI 설치는 동봉한 0.177.4를 사용하며 Node.js나 npm이 필요 없다.
 
-[Windows 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.9/caveman-windows-x86_64.zip) · [Alpha.7·8용 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.9/caveman-windows-alpha7-alpha8-patch.zip) · [릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.9) · [검증 범위](docs/V2-RELEASE.md#검증-범위)
+[Windows 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.10/caveman-windows-x86_64.zip) · [Alpha.9용 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.10/caveman-windows-alpha9-patch.zip) · [릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.10) · [검증 범위](docs/V2-RELEASE.md#검증-범위)
 
 [처음 설치, 개인 Pod 로그인, 공유 모델 연결과 동기화](docs/PERSONAL.md)
 

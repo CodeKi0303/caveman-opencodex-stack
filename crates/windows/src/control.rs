@@ -224,6 +224,9 @@ const WINDOWS_LOGIN: i32 = 585;
 const PC_LOGIN: i32 = 586;
 const QUICK_FIRST: i32 = 587;
 const PC_JOIN: i32 = 588;
+const PROXY_URL: i32 = 589;
+const PROXY_SAVE: i32 = 590;
+const PROXY_UNDO: i32 = 591;
 const LIVE_ACTIVE: i32 = 513;
 const TO_NETWORK: i32 = 472;
 const NET_PATH: i32 = 473;
@@ -291,7 +294,7 @@ enum Next {
     IssuerUpdated(setup::Target, crate::bootstrap::Readiness),
     Pods(Result<Vec<crate::ssh::Pod>>, String),
     PodChanged(crate::ssh::Pod, Action, Option<crate::ssh::Deployment>),
-    Network(Result<crate::network::Report>),
+    Network(Box<Result<crate::network::Report>>),
     PodDeleted(Result<crate::ssh::Deleted>),
     DeleteRechecked(Vec<crate::ssh::Pod>, String),
     Issued(setup::SavedFile),
@@ -589,6 +592,9 @@ fn show_page(h: HWND, requested: i32) {
         if previous == SHARED_PAGE {
             set(h, SHARED_KEY, "");
         }
+        if previous == OUTBOUND_PAGE {
+            set(h, PROXY_URL, "");
+        }
     }
     if page == CLIENTS && previous != CLIENTS {
         pc::populate(h, vec![]);
@@ -774,7 +780,7 @@ fn finished(h: HWND) {
                         lan::remember_deployment(result);
                     }
                 }
-                Next::Network(report) => lan::finished_check(h, report),
+                Next::Network(report) => lan::finished_check(h, *report),
                 Next::PodDeleted(result) => setup::deleted(h, result),
                 Next::DeleteRechecked(rows, message) => {
                     setup::deletion_rechecked(h, rows, &message)
@@ -1190,7 +1196,9 @@ fn action(h: HWND, id: i32) -> Result<()> {
         PORT_FALLBACK | DELETE_IMAGE => {}
         QUICK_CONNECT | TO_NETWORK | NET_BACK | NET_CHECK_SERVICE | NET_CHECK_ADMIN | NET_RETRY
         | NET_ISSUE | NET_ALLOW | NET_REVOKE | NET_EGRESS | NET_LIVE | OUT_ALLOW | OUT_REVOKE
-        | OUT_BACK | OUT_RETRY | OUT_AUTO | OUT_AUTO_STOP => lan::handle(h, id)?,
+        | OUT_BACK | OUT_RETRY | OUT_AUTO | OUT_AUTO_STOP | PROXY_SAVE | PROXY_UNDO => {
+            lan::handle(h, id)?
+        }
         LIVE_ACTIVE => live::active(h)?,
         UPDATE_ISSUER | ISSUE | ISSUE_PAGE | PODS | REMOTE | SSH_CONNECT | RESUME_SETUP
         | PREP_INSTALL | RECHECK | EDIT_TARGET | REFRESH_PODS | REFRESH_NEW | TO_ISSUE
@@ -1555,7 +1563,8 @@ unsafe extern "system" fn proc(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             if surface::active()
                 && ((w >> 16) as u32 == CBN_CLOSEUP
                     && matches!((w & 0xffff) as i32, DEST | PC_TARGET | CHOOSE_MODEL)
-                    || (w >> 16) as u32 == EN_CHANGE && (w & 0xffff) as i32 == PATH) =>
+                    || (w >> 16) as u32 == EN_CHANGE
+                        && matches!((w & 0xffff) as i32, PATH | PROXY_URL)) =>
         {
             surface::edited(h)
         }

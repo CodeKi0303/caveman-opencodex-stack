@@ -54,7 +54,7 @@ def test():
     assert Path.home() == HOME and not list(HOME.iterdir())
     os.umask(0o077)
     tar = FILES / "caveman-linux-x86_64.tar.gz"
-    assert digest(tar.read_bytes()) == "25fefe2e78588cdcb4874b22c39bd63cc7625555a5ad0e95c0c6ed77d91282e9"
+    assert digest(tar.read_bytes()) == "635f1293a6d9bf2864194a967c3dbb9af0a972050825a9be279cf6b6d5a6f758"
     with tarfile.open(tar, "r:gz") as archive:
         program = archive.extractfile("bin/caveman-client").read()
     assert digest(program) == "f75ffbd56d9b9fdfd0ce70c1cc2f230bb8607c377c191c2ce761ad805cfffccc"

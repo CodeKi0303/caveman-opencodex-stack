@@ -14,7 +14,7 @@ RequestExecutionLevel user
 !define NAME "CaveCodex Hub"
 !define MUI_ICON "..\..\crates\windows\assets\hub.ico"
 !define MUI_UNICON "..\..\crates\windows\assets\hub.ico"
-!define VERSION "2.0.0-alpha.9"
+!define VERSION "2.0.0-alpha.10"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\CavemanControlRoom"
 !define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
 

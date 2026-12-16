@@ -59,7 +59,7 @@ case "$2" in
     echo "FragmentPath=/run/user/$(/usr/bin/id -u)/systemd/generator/$4"
     echo LoadState=loaded
     if test -f "$HOME/active"; then echo ActiveState=active; else echo ActiveState=inactive; fi ;;
-  start)
+  start|restart)
     if test -f "$HOME/reject"; then rm "$HOME/reject"; exit 1; fi
     if test -f "$HOME/rewrite-model"; then
       rm "$HOME/rewrite-model"
@@ -76,6 +76,20 @@ esac"#,
         script(
             &bin.join("podman"),
             r#"
+if test "$1 $2" = 'exec --env'; then
+    test "$3 $4 $5 $6" = 'HTTPS_PROXY --env https_proxy caveman-alpha' || exit 40
+    test "$HTTPS_PROXY" = "$https_proxy" || exit 41
+    case "$*" in *example.test*) exit 42;; esac
+    if test -f "$HOME/reject-trial"; then echo 'https denied'; else echo 'tls 200'; fi
+    exit
+fi
+if test "$1 $2" = 'exec caveman-alpha' && test "$3" = '/app/node_modules/.bin/bun'; then
+    if test -f "$HOME/reject-live"; then echo 'https reset'; exit; fi
+    case "$(cat "$HOME/.local/share/caveman/instances/alpha/runtime-proxy.env")" in
+        *HTTPS_PROXY=*) echo 'tls 200';; *) echo 'https reset';;
+    esac
+    exit
+fi
 if test "$1 $2" = 'exec -i' && test "$4" = '/usr/local/bin/node'; then
     cat >/dev/null
     state="$HOME/.local/share/caveman/instances/alpha/state"
@@ -763,4 +777,122 @@ fn provided_server_leaf_and_matching_key_persist_across_update() {
         cert_bytes
     );
     assert!(fs::read(s.dir().join("secrets/server.key")).unwrap() == key_bytes);
+}
+
+#[test]
+fn user_proxy_trial_commit_restore_and_precondition_checks() {
+    use std::{io::Write, process::Stdio};
+    let s = Sandbox::new();
+    let pod = s.install();
+    let dir = s.dir();
+    let data = dir.join("upstream.env");
+    let runtime = dir.join("runtime-proxy.env");
+    let cert = dir.join("certs/server.crt");
+    assert_eq!(cert.metadata().unwrap().mode() & 0o777, 0o600);
+    // The mock service exposes a selected LAN address without binding any
+    // machine interface. Preserve the recorded certificate and both ports.
+    for file in [
+        dir.join("instance.json"),
+        s.home
+            .join(".config/containers/systemd/caveman-alpha.container"),
+    ] {
+        let updated = fs::read_to_string(&file)
+            .unwrap()
+            .replace("127.0.0.1", "192.168.70.61");
+        fs::write(&file, updated).unwrap();
+    }
+    let before = || (fs::read(&data).unwrap(), fs::read(&runtime).unwrap());
+    let initial = before();
+    let hint = "http://proxy.example.test:3128";
+    let call = |op: &str, review: &str, host: &str, manual: &str, expected: Option<&str>| {
+        let mut command = s.cmd();
+        command
+            .env("SSH_CONNECTION", "192.168.70.153 45455 192.168.70.61 22")
+            .args([
+                "network",
+                "alpha",
+                pod["fingerprint_sha256"].as_str().unwrap(),
+                "192.168.70.61",
+                &pod["port"].to_string(),
+                "0",
+                "192.168.70.153",
+                op,
+            ]);
+        if !review.is_empty() {
+            command.arg(review);
+        }
+        let mut child = command
+            .arg("--proxy-input")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let message = format!("{host}\0{manual}\0");
+        let _ = child.stdin.take().unwrap().write_all(message.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        if let Some(error) = expected {
+            assert!(!out.status.success() && out.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(error),
+                "unexpected failure during {op}"
+            );
+            Value::Null
+        } else {
+            assert!(out.status.success(), "unexpected failure during {op}");
+            serde_json::from_slice(&out.stdout).unwrap()
+        }
+    };
+    let review = |v: &Value| {
+        v["proxy"]["review"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| format!("{:02x}", b.as_u64().unwrap()))
+            .collect::<String>()
+    };
+    let inspect = || call("check", "", hint, "", None);
+    let first = inspect();
+    assert_eq!(first["outbound"]["error"], "reset");
+    assert_eq!(first["proxy"]["mode"], "available");
+    let key = review(&first);
+    let protected = call("check", "", "http://user@proxy.example.test", "", None);
+    assert_eq!(protected["proxy"]["mode"], "protected");
+    assert!(protected["proxy"]["address"].is_null());
+    call("use-proxy", &key, "", "", Some("proxy plan changed"));
+    call(
+        "set-proxy",
+        &key,
+        hint,
+        "http://127.0.0.1:8080",
+        Some("invalid proxy input"),
+    );
+    for (flag, expect) in [
+        ("reject-trial", "proxy test denied"),
+        ("reject-live", "proxy restored"),
+    ] {
+        fs::write(s.home.join(flag), b"1").unwrap();
+        call("use-proxy", &key, hint, "", Some(expect));
+        fs::remove_file(s.home.join(flag)).unwrap();
+        assert_eq!(before(), initial);
+        assert!(!dir.join("state/maintenance").exists());
+    }
+    let applied = call("use-proxy", &key, hint, "", None);
+    assert_eq!(applied["outbound"]["state"], "tls");
+    assert_eq!(applied["proxy"]["mode"], "managed");
+    assert_eq!(applied["changed"], 0);
+    call("undo-proxy", &review(&applied), hint, "", None);
+    assert_eq!(before(), initial);
+    let plan = call("check", "", "", "", None);
+    let manual = call("set-proxy", &review(&plan), "", hint, None);
+    assert_eq!(manual["proxy"]["mode"], "managed");
+    fs::write(&data, "# New manual edit\n").unwrap();
+    call(
+        "undo-proxy",
+        &review(&manual),
+        "",
+        "",
+        Some("proxy configuration conflict"),
+    );
+    assert_eq!(fs::read(&data).unwrap(), b"# New manual edit\n");
 }

@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 // The first positional argument is the inspected login, never a switch request.
 const SESSION: &str = r#"
+umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 expected=$1
 shift

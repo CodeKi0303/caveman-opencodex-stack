@@ -19,7 +19,10 @@ fn check_bounds(h: HWND, page: i32) {
             let group = GetWindowLongPtrW(child, GWLP_USERDATA) as i32;
             assert_eq!(
                 visible(h, id),
-                group == 0 || (group == page && (id != UPDATE_ISSUER || setup::legacy_issuer())),
+                group == 0
+                    || (group == page
+                        && (id != UPDATE_ISSUER || setup::legacy_issuer())
+                        && !matches!(id, PROXY_URL | PROXY_SAVE | PROXY_UNDO)),
                 "page {page}, widget {id}"
             );
             if visible(h, id) {

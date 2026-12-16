@@ -307,3 +307,85 @@ fn outbound_requires_confirmed_root_and_an_exact_review() {
     r.change = Change::BeginProbe([7; 32]);
     assert!(r.args("user").unwrap().contains("begin-probe"));
 }
+
+#[test]
+fn personal_proxy_report_is_separate_from_firewall_and_certificate() {
+    let pod = row(&[1, 2, 3]);
+    let mut req = Request {
+        pod: &pod,
+        source: "192.168.70.153".parse().unwrap(),
+        change: Change::Check,
+    };
+    let ep = json!({"healthy":true,"managed":false,"blocked":false});
+    let plan = caveman_pod_proxy::config::inspect("pod", "", "http://office:3128");
+    let mut row = json!({"version":1,"pod":"lab","bind":pod.ip,"port":pod.port,"admin_port":pod.admin_port,
+        "client":req.source,"source_match":true,"certificate_der":"010203","changed":0,"owned":0,
+        "fw":"owner","gateway":ep,"admin":ep,"proxy":plan,
+        "outbound":{"policy":"owner","state":"https","error":"reset","auto":"off","oauth":true,
+        "ip":null,"dns":[],"https":[],"http":null,"owned":0,"stale":false,"can_apply":false,"review":"f".repeat(64)}});
+    let parse = |j: &Value, owner: &str| decode(&req, owner, j.to_string().as_bytes());
+    let (_, report) = parse(&row, "owner").unwrap();
+    assert_eq!(report.outbound.failure, "reset");
+    assert!(report.outbound.proxy.unwrap().can_set());
+    assert!(!report.outbound.can_apply);
+    assert!(parse(&row, "root").is_err());
+    for (field, value) in [
+        ("client", json!("192.168.70.50")),
+        ("source_match", json!(false)),
+        ("fw", json!("ready")),
+    ] {
+        let mut tampered = row.clone();
+        tampered[field] = value;
+        assert!(parse(&tampered, "owner").is_err());
+    }
+    row["proxy"]["address"] = json!("http://name@host");
+    assert_eq!(
+        parse(&row, "owner").unwrap_err().to_string(),
+        protocol_error()
+    );
+    row["proxy"] = Value::Null;
+    row["outbound"]["error"] = json!("unexpected data");
+    assert_eq!(
+        parse(&row, "owner").unwrap_err().to_string(),
+        protocol_error()
+    );
+    row["outbound"]["error"] = Value::Null;
+    assert!(parse(&row, "owner").unwrap().1.outbound.proxy.is_none());
+    for change in [
+        Change::UseProxy(plan.review),
+        Change::SetProxy(plan.review),
+        Change::UndoProxy(plan.review),
+    ] {
+        req.change = change;
+        let args = req.args("owner").unwrap();
+        assert!(args.contains(change.word()) && !args.contains("office"));
+        assert!(req.args("root").is_err());
+        assert!(
+            Request {
+                source: pod.ip,
+                ..req
+            }
+            .args("owner")
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn proxy_errors_never_display_external_output() {
+    let sensitive = "hidden-fixture-string";
+    for kind in [
+        "test cert",
+        "test reset",
+        "test auth",
+        "test settings",
+        "plan changed",
+        "recovery required",
+        "restored",
+    ] {
+        let note = failure(format!("proxy {kind} {sensitive}").as_bytes());
+        assert!(!note.contains(sensitive));
+        assert_ne!(note, invalid());
+        assert_ne!(note, failure(b"unknown"));
+    }
+}

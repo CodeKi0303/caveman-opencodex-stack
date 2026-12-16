@@ -254,9 +254,10 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cavectl"
-version = "2.0.0-alpha.6-network.1"
+version = "2.0.0-alpha.10"
 dependencies = [
  "anyhow",
+ "caveman-pod-proxy",
  "clap",
  "rpassword",
  "rustix",
@@ -290,6 +291,14 @@ dependencies = [
  "toml_edit",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "caveman-pod-proxy"
+version = "2.0.0-alpha.10"
+dependencies = [
+ "serde",
+ "sha2",
 ]
 
 [[package]]
@@ -334,11 +343,12 @@ dependencies = [
 
 [[package]]
 name = "caveman-windows"
-version = "2.0.0-alpha.9"
+version = "2.0.0-alpha.10"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "caveman-client",
+ "caveman-pod-proxy",
  "caveman-transport",
  "embed-manifest",
  "flate2",

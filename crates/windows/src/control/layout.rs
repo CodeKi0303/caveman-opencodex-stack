@@ -125,7 +125,7 @@ impl Form {
                     PASSWORD | ISSUE_PASS => 0, // Native single-line edit maximum.
                     CALLBACK => 8192,
                     SHARED_KEY => 4096,
-                    SHARED_URL => 512,
+                    SHARED_URL | PROXY_URL => 512,
                     HUB_MODEL | SHARED_MODEL | LIVE_MODEL | PC_MODEL => 128,
                     _ => 1024,
                 },
@@ -884,6 +884,21 @@ impl Form {
         );
 
         self.page = OUTBOUND_PAGE;
+        self.edit(PROXY_URL, LEFT, 232, FULL, "http://proxy.example.org:3128");
+        self.button(
+            PROXY_SAVE,
+            LEFT,
+            382,
+            270,
+            t("검사 후 적용…", "Test and apply…"),
+        );
+        self.button(
+            PROXY_UNDO,
+            540,
+            382,
+            270,
+            t("이전 설정 복원…", "Restore previous settings…"),
+        );
         self.label(OUT_SOURCE, LEFT, 132, FULL, "");
         self.label(OUT_STATE, LEFT, 165, FULL, "");
         self.body(OUT_DNS, 204, "");
@@ -1526,13 +1541,21 @@ pub(super) fn present(h: HWND, page: i32) {
     if surface::active() {
         return;
     }
+    let proxy = page == OUTBOUND_PAGE && lan::proxy(h).is_some();
     unsafe {
         let mut child = GetWindow(h, GW_CHILD);
         while !child.is_null() {
             let group = GetWindowLongPtrW(child, GWLP_USERDATA) as i32;
             if group != 0 {
                 let show = group == page
-                    && (GetDlgCtrlID(child) != UPDATE_ISSUER || setup::legacy_issuer());
+                    && match GetDlgCtrlID(child) {
+                        UPDATE_ISSUER => setup::legacy_issuer(),
+                        PROXY_URL | PROXY_SAVE | PROXY_UNDO => proxy && IsWindowEnabled(child) != 0,
+                        OUT_DNS | OUT_HTTPS | OUT_ALLOW | OUT_AUTO | OUT_REVOKE | OUT_AUTO_STOP => {
+                            !proxy
+                        }
+                        _ => true,
+                    };
                 ShowWindow(child, if show { SW_SHOWNA } else { SW_HIDE });
             }
             child = GetWindow(child, GW_HWNDNEXT);

@@ -130,6 +130,7 @@ fn pods(f: &mut Flow<'_>) {
         };
         f.buttons(vec![
             go(t("연결 파일 발급", "Issue file"), TO_ISSUE).link(),
+            go(t("연결 검사", "Check connection"), TO_NETWORK),
             go(t("구성 및 로그인", "Pod & sign-in"), POD_HUB),
             main.main(),
         ]);
@@ -143,7 +144,6 @@ fn pods(f: &mut Flow<'_>) {
                 vec![go(t("상태 확인", "Status"), 211).link()],
             );
             f.buttons(vec![
-                go(t("연결 검사", "Check connection"), TO_NETWORK),
                 go(t("시작", "Start"), 213),
                 go(t("중지…", "Stop…"), 214),
                 go(t("다시 시작…", "Restart…"), 215),
@@ -290,7 +290,9 @@ fn connectivity(f: &mut Flow<'_>) {
         transport.push_str(t(" · 자동 갱신 켜짐", " · Auto-refresh on"));
     }
     let review = go(
-        if blocked && out["canApply"] == true {
+        if out["policy"] == "owner" && lan::proxy(f.h).is_some() {
+            t("프록시 설정", "Proxy settings")
+        } else if blocked && out["canApply"] == true {
             t("허용 범위 검토", "Review access")
         } else {
             t("외부 통신 확인", "Review egress")
@@ -372,6 +374,10 @@ fn egress(f: &mut Flow<'_>) {
         )],
     );
     f.y += 10;
+    if out["policy"] == "owner" {
+        personal_proxy(f, blocked_proxy(&out));
+        return;
+    }
     let can = ready(f.h, OUT_AUTO);
     let fixed = ready(f.h, OUT_ALLOW);
     let title = match auto {
@@ -448,4 +454,66 @@ fn egress(f: &mut Flow<'_>) {
         }
         f.buttons(buttons);
     }
+}
+
+fn blocked_proxy(out: &serde_json::Value) -> bool {
+    matches!(out["state"].as_str(), Some("dns" | "https"))
+}
+
+fn personal_proxy(f: &mut Flow<'_>, failed: bool) {
+    let plan = lan::proxy(f.h);
+    let save = ready(f.h, PROXY_SAVE);
+    let undo = ready(f.h, PROXY_UNDO);
+    if failed {
+        f.info(OUT_STATE);
+    }
+    let detected = plan
+        .as_ref()
+        .and_then(|p| p.address.as_deref())
+        .filter(|_| save);
+    let title = if undo {
+        t("HTTPS 프록시 사용 중", "Using an HTTPS proxy")
+    } else if detected.is_some() {
+        t(
+            "Linux에서 감지한 HTTPS 프록시",
+            "Detected Linux HTTPS proxy",
+        )
+    } else {
+        t("이 Pod의 HTTPS 프록시", "HTTPS proxy for this Pod")
+    };
+    let note = f.field(OUT_NOTICE);
+    f.notice(
+        title,
+        detected.unwrap_or(&note),
+        failed && detected.is_none(),
+    );
+    if save {
+        if detected.is_none() || f.fold(5, t("다른 주소 입력", "Enter another address")) {
+            f.input(PROXY_URL, t("프록시 주소", "Proxy address"));
+            f.hint(t(
+                "주소와 포트만 입력하세요. 아이디와 암호는 사용할 수 없습니다.",
+                "Enter a host and port without credentials.",
+            ));
+        }
+        f.hint(t(
+            "임시 연결이 성공하면 이 Pod에만 적용하고 다시 시작합니다.",
+            "A successful trial will save the setting and restart only this Pod.",
+        ));
+    } else if undo && let Some(address) = plan.and_then(|p| p.address) {
+        f.hint(&address);
+    }
+    let mut choices = vec![go(t("다시 검사", "Recheck"), OUT_RETRY)];
+    if save {
+        choices.push(
+            go(t("검사 후 적용…", "Test and apply…"), PROXY_SAVE)
+                .main()
+                .when(!f.field(PROXY_URL).trim().is_empty()),
+        );
+    } else if undo {
+        choices.push(go(
+            t("이전 설정 복원…", "Restore previous settings…"),
+            PROXY_UNDO,
+        ));
+    }
+    f.buttons(choices);
 }

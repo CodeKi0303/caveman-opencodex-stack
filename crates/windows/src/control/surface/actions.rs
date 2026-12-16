@@ -78,7 +78,14 @@ pub(super) fn permitted(page: i32, cmd: i32) -> bool {
             ),
             OUTBOUND_PAGE => matches!(
                 cmd,
-                OUT_BACK | OUT_RETRY | OUT_ALLOW | OUT_REVOKE | OUT_AUTO | OUT_AUTO_STOP
+                OUT_BACK
+                    | OUT_RETRY
+                    | OUT_ALLOW
+                    | OUT_REVOKE
+                    | OUT_AUTO
+                    | OUT_AUTO_STOP
+                    | PROXY_SAVE
+                    | PROXY_UNDO
             ),
             ISSUE_PAGE => matches!(cmd, ISSUE | UPDATE_ISSUER | BACK_ISSUE),
             TRANSFER => matches!(cmd, DOWNLOAD | ISSUE_MORE),
@@ -552,7 +559,18 @@ fn handle(h: HWND, intent: Tap) -> Result<()> {
             run(h, cmd, Main)?;
         }
         Tap::Toggle(id) => toggle_field(h, id)?,
-        Tap::Fold(i) => update(|s| s.expanded ^= 1u64 << i),
+        Tap::Fold(i) => {
+            if i == 5
+                && page() == OUTBOUND_PAGE
+                && let Some(address) = lan::proxy(h)
+                    .filter(|p| p.can_set())
+                    .and_then(|p| p.address)
+            {
+                // A collapsed override must never silently change the visible proposal.
+                set(h, PROXY_URL, &address);
+            }
+            update(|s| s.expanded ^= 1u64 << i)
+        }
         Tap::ListPage { devices, start } => {
             ensure!(page() == MODEL_EDITOR, "Model group not selected");
             update(|s| {

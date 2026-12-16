@@ -20,6 +20,7 @@ const EDITS: &[i32] = &[
     INSTALL_IMAGE,
     HUB_MODEL,
     SHARED_URL,
+    PROXY_URL,
     SHARED_KEY,
     SHARED_MODEL,
     IMAGE,

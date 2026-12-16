@@ -15,26 +15,52 @@ fn domains(pod: &Instance) -> &'static [&'static str] {
 }
 const PROBE: &str = r#"
 const hosts = __DOMAINS__;
-const timeout = setTimeout(() => { console.log("dns"); process.exit(0); }, 4500);
+const expected = "__EXPECTED__";
+const env = process.env;
+const proxy = env.https_proxy || env.HTTPS_PROXY || env.all_proxy || env.ALL_PROXY;
+const done = (state) => { console.log(state); process.exit(0); };
+if (expected) {
+  const {createHash} = await import("node:crypto");
+  if (!proxy || createHash("sha256").update(proxy).digest("hex") !== expected)
+    done("https settings");
+  // Never override an explicit bypass. Do not report a direct request as
+  // proof that the proposed proxy actually works.
+  const skip = (env.no_proxy || env.NO_PROXY || "").toLowerCase().split(/[\s,]+/);
+  if (skip.some(s=>s==="*" || hosts.some(host=>{
+    const suffix=s.replace(/^\*?\./,"").replace(/:443$/,"");
+    return suffix && (host===suffix || host.endsWith("."+suffix));
+  }))) done("https bypass");
+}
+if (!proxy) {
+  const timeout = setTimeout(() => done("dns"), 4500);
+  try {
+    const {lookup} = await import("node:dns/promises");
+    await Promise.all(hosts.map(host => lookup(host, {family:4})));
+  } catch { done("dns"); }
+  clearTimeout(timeout);
+}
+const stop = setTimeout(() => done("https timeout"), 6500);
 try {
-  const {lookup} = await import("node:dns/promises");
-  await Promise.all(hosts.map(host => lookup(host, {family:4})));
-} catch { console.log("dns"); process.exit(0); }
-clearTimeout(timeout);
-const stop = setTimeout(() => { console.log("https"); process.exit(0); }, 6500);
-try {
-  const [r]=await Promise.all(hosts.map(host => fetch("https://"+host+"/",
+  const replies=await Promise.all(hosts.map(host => fetch("https://"+host+"/",
     {method:"HEAD",redirect:"manual",credentials:"omit",signal:AbortSignal.timeout(5500)})));
-  console.log("tls " + r.status);
-} catch { console.log("https"); }
-clearTimeout(stop);
-process.exit(0);
+  if (replies.some(r=>r.status===407)) done("https auth");
+  if (expected && replies.some(r=>r.status<200 || r.status>=400)) done("https denied");
+  done("tls " + replies[0].status);
+} catch (e) {
+  const code=String(e?.cause?.code || e?.code || "");
+  const failure=/CERT|ISSUER|VERIFY|SELF_SIGNED/.test(code) ? "cert" :
+    e?.name==="TimeoutError" || code==="ETIMEDOUT" ? "timeout" :
+    code==="ECONNRESET" ? "reset" : code==="ECONNREFUSED" ? "refused" :
+    code==="ENOTFOUND" || code==="EAI_AGAIN" ? "resolve" :
+    code==="ProxyAuthenticationRequired" ? "auth" : "failed";
+  done("https " + failure);
+}
 "#;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Probe {
     Dns,
-    Https,
+    Https(&'static str),
     Tls(u16),
     Unknown,
 }
@@ -42,16 +68,33 @@ impl Probe {
     fn code(self) -> &'static str {
         match self {
             Self::Dns => "dns",
-            Self::Https => "https",
+            Self::Https(_) => "https",
             Self::Tls(_) => "tls",
             Self::Unknown => "unknown",
         }
     }
 }
 fn probe(pod: &Instance) -> Probe {
-    let script = PROBE.replace("__DOMAINS__", &json!(domains(pod)).to_string());
-    let s = checked(tool("podman").args([
-        "exec",
+    probe_using(pod, None, false)
+}
+
+// A trial affects only this one process. The controller never places a
+// proxy URL (or a password) on the Podman command line.
+fn probe_using(pod: &Instance, expected: Option<&str>, inject: bool) -> Probe {
+    let digest = expected
+        .map(|s| format!("{:x}", Sha256::digest(s.as_bytes())))
+        .unwrap_or_default();
+    let script = PROBE
+        .replace("__DOMAINS__", &json!(domains(pod)).to_string())
+        .replace("__EXPECTED__", &digest);
+    let mut command = tool("podman");
+    command.arg("exec");
+    if inject && let Some(address) = expected {
+        for key in ["HTTPS_PROXY", "https_proxy"] {
+            command.env(key, address).args(["--env", key]);
+        }
+    }
+    let s = checked(command.args([
         &format!("caveman-{}", pod.name),
         "/app/node_modules/.bin/bun",
         "-e",
@@ -60,13 +103,34 @@ fn probe(pod: &Instance) -> Probe {
     .unwrap_or_default();
     match s.as_str() {
         "dns" => Probe::Dns,
-        "https" => Probe::Https,
+        "https reset" => Probe::Https("reset"),
+        "https timeout" => Probe::Https("timeout"),
+        "https cert" => Probe::Https("cert"),
+        "https auth" => Probe::Https("auth"),
+        "https denied" => Probe::Https("denied"),
+        "https settings" => Probe::Https("settings"),
+        "https bypass" => Probe::Https("bypass"),
+        "https refused" => Probe::Https("refused"),
+        "https resolve" => Probe::Https("resolve"),
+        "https" | "https failed" => Probe::Https("failed"),
         _ => s
             .strip_prefix("tls ")
             .and_then(|code| code.parse().ok())
             .filter(|n| (100..=599).contains(n))
             .map(Probe::Tls)
             .unwrap_or(Probe::Unknown),
+    }
+}
+
+pub(in crate::lifecycle::network) fn verify_proxy(
+    p: &Instance,
+    address: &str,
+    trial: bool,
+) -> Result<()> {
+    match probe_using(p, Some(address), trial) {
+        Probe::Tls(200..=399) => Ok(()),
+        Probe::Https(reason) => bail!("proxy test {reason}"),
+        _ => bail!("proxy test failed"),
     }
 }
 
@@ -365,7 +429,8 @@ fn resolve_plan(
         }
     };
     next.stale = !old.is_empty() && (old != next.rules || old.iter().any(|s| !live(s)));
-    next.can_apply = next.stale || (old.is_empty() && matches!(outcome, Probe::Dns | Probe::Https));
+    next.can_apply =
+        next.stale || (old.is_empty() && matches!(outcome, Probe::Dns | Probe::Https(_)));
     next.existing = old;
     next
 }
@@ -578,7 +643,7 @@ pub(in crate::lifecycle::network) fn check(
         _ => None,
     };
     Ok(
-        json!({"state":outcome.code(),"http":status,"policy":plan.status,"oauth":p.auth=="server",
+        json!({"state":outcome.code(),"error":match outcome {Probe::Https(reason)=>Some(reason),_=>None},"http":status,"policy":plan.status,"oauth":p.auth=="server",
         "ip":plan.src,"dns":plan.dns,"https":plan.https,"review":review(p,&plan,auto),
         "owned":plan.existing.len(),"stale":plan.stale,"can_apply":plan.can_apply,"auto":auto}),
     )

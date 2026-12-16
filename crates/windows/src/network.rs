@@ -26,8 +26,17 @@ pub(crate) enum Change {
     RevokeOutbound([u8; 32]),
     BeginProbe([u8; 32]),
     EndProbe([u8; 32]),
+    UseProxy([u8; 32]),
+    SetProxy([u8; 32]),
+    UndoProxy([u8; 32]),
 }
 impl Change {
+    pub(crate) fn proxy(self) -> bool {
+        matches!(
+            self,
+            Self::UseProxy(_) | Self::SetProxy(_) | Self::UndoProxy(_)
+        )
+    }
     fn word(self) -> &'static str {
         match self {
             Self::Check => "check",
@@ -41,6 +50,9 @@ impl Change {
             Self::RevokeOutbound(_) => "revoke-outbound",
             Self::BeginProbe(_) => "begin-probe",
             Self::EndProbe(_) => "end-probe",
+            Self::UseProxy(_) => "use-proxy",
+            Self::SetProxy(_) => "set-proxy",
+            Self::UndoProxy(_) => "undo-proxy",
         }
     }
 }
@@ -71,11 +83,13 @@ impl Request<'_> {
             invalid()
         );
         if self.change != Change::Check {
+            let permitted = match self.change {
+                Change::BeginProbe(_) | Change::EndProbe(_) => true,
+                action if action.proxy() => owner != "root",
+                _ => owner == "root",
+            };
             ensure!(
-                (owner == "root"
-                    || matches!(self.change, Change::BeginProbe(_) | Change::EndProbe(_)))
-                    && self.source.is_private()
-                    && self.source != p.ip,
+                permitted && self.source.is_private() && self.source != p.ip,
                 "{}",
                 invalid()
             );
@@ -98,6 +112,9 @@ impl Request<'_> {
             | Change::DisableOutboundAuto(d)
             | Change::RevokeOutbound(d)
             | Change::BeginProbe(d)
+            | Change::UseProxy(d)
+            | Change::SetProxy(d)
+            | Change::UndoProxy(d)
             | Change::EndProbe(d) => {
                 use std::fmt::Write;
                 args.push(' ');
@@ -155,6 +172,8 @@ pub(crate) struct Report {
 }
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Outbound {
+    pub proxy: Option<caveman_pod_proxy::Plan>,
+    pub failure: String,
     pub oauth: bool,
     pub auto: String,
     pub state: String,
@@ -194,11 +213,33 @@ impl Outbound {
         self.state == "tls"
     }
     fn parse(v: &Value, root: bool) -> Result<Self> {
-        let bad = invalid();
+        let bad = protocol_error();
         if v.is_null() {
             return Ok(Self::default());
         }
         let state = v["state"].as_str().context(bad)?;
+        let failure = match v.get("error") {
+            None | Some(Value::Null) => "",
+            Some(code) => code
+                .as_str()
+                .filter(|s| {
+                    state == "https"
+                        && matches!(
+                            *s,
+                            "cert"
+                                | "auth"
+                                | "denied"
+                                | "reset"
+                                | "refused"
+                                | "timeout"
+                                | "bypass"
+                                | "resolve"
+                                | "settings"
+                                | "failed"
+                        )
+                })
+                .context(bad)?,
+        };
         let auto = match v.get("auto") {
             None => "",
             Some(x) => x
@@ -268,6 +309,8 @@ impl Outbound {
                 .context(bad)?
         }
         Ok(Self {
+            proxy: None,
+            failure: failure.into(),
             oauth,
             auto: auto.into(),
             state: state.into(),
@@ -312,8 +355,112 @@ fn invalid() -> &'static str {
     )
 }
 
+fn protocol_error() -> &'static str {
+    t(
+        "서버의 네트워크 검사 결과를 읽지 못했습니다. 제어창과 같은 버전의 Linux 패키지로 다시 검사하세요.",
+        "Invalid network report. Recheck with the Linux archive shipped with this version of Hub.",
+    )
+}
+
+fn proxy_failure(message: &str) -> Option<&'static str> {
+    let notes = [
+        (
+            "proxy recovery required",
+            "프록시 설정 복구를 확인하지 못했습니다. Pod 상태와 upstream.env를 확인하세요.",
+            "Proxy recovery could not be confirmed. Check the Pod and upstream.env.",
+        ),
+        (
+            "proxy restored",
+            "변경 후 검사에 실패해 이전 설정으로 복구했습니다. 기존 Pod를 다시 시작했습니다.",
+            "Post-change verification failed. Restored the previous settings and restarted the Pod.",
+        ),
+        (
+            "proxy startup check failed",
+            "설정 변경 후 Pod의 준비 상태를 확인하지 못했습니다. 서버 상태를 다시 확인하세요.",
+            "Could not confirm readiness after the change. Check the Pod status.",
+        ),
+        (
+            "proxy test cert",
+            "프록시 경로에서 인증서 검증에 실패했습니다. 서버 시각과 조직의 신뢰 인증서를 확인하세요. 설정은 그대로입니다.",
+            "TLS verification failed. Check the server clock and organization CA. Settings unchanged.",
+        ),
+        (
+            "proxy test auth",
+            "프록시 인증이 필요합니다. 인증정보가 없는 허용된 프록시를 사용하세요. 설정은 그대로입니다.",
+            "The proxy requires authentication. Use an approved endpoint without credentials. Settings unchanged.",
+        ),
+        (
+            "proxy test reset",
+            "프록시를 사용해도 연결이 끊겼습니다. 이 Pod에서 허용된 프록시인지 확인하세요. 설정은 그대로입니다.",
+            "The proxy connection was reset. Check access from this Pod. Settings unchanged.",
+        ),
+        (
+            "proxy test timeout",
+            "프록시 연결 시간이 초과됐습니다. 주소, 포트와 접속 경로를 확인하세요. 설정은 그대로입니다.",
+            "Proxy timed out. Check the address, port and routing. Settings unchanged.",
+        ),
+        (
+            "proxy test resolve",
+            "Pod에서 프록시 이름을 찾지 못했습니다. 서버 DNS를 확인하세요. 설정은 그대로입니다.",
+            "The Pod could not resolve the proxy. Check DNS. Settings unchanged.",
+        ),
+        (
+            "proxy test refused",
+            "프록시가 접속을 거부했습니다. Pod에서 접근 가능한 주소와 포트를 확인하세요. 설정은 그대로입니다.",
+            "Proxy connection refused. Check the reachable address and port. Settings unchanged.",
+        ),
+        (
+            "proxy test bypass",
+            "기존 NO_PROXY가 검사 대상을 제외합니다. 기존 설정을 유지했습니다.",
+            "Existing NO_PROXY excludes a test host. Settings unchanged.",
+        ),
+        (
+            "proxy test denied",
+            "프록시를 통한 HTTPS 요청이 거부됐습니다. 두 주소의 접근 정책을 확인하세요. 설정은 그대로입니다.",
+            "HTTPS access was denied through the proxy. Check destination policies. Settings unchanged.",
+        ),
+        (
+            "proxy test",
+            "임시 프록시 검사에 실패했습니다. 기존 설정은 그대로입니다.",
+            "The temporary proxy test failed. Settings unchanged.",
+        ),
+        (
+            "proxy configuration",
+            "서버에서 직접 관리하거나 변경한 프록시 설정을 덮어쓰지 않았습니다. 다시 검사하세요.",
+            "Existing or modified proxy settings were preserved. Check again.",
+        ),
+        (
+            "proxy plan changed",
+            "서버 프록시 또는 Pod 정보가 변경됐습니다. 다시 검사하세요.",
+            "The server proxy or Pod changed. Check again.",
+        ),
+        (
+            "proxy permission denied",
+            "해당 Pod를 만든 일반 Linux 계정으로 직접 SSH 연결한 뒤 다시 검사하세요.",
+            "Connect directly using the non-root SSH account that owns this Pod.",
+        ),
+        (
+            "invalid proxy input",
+            "인증정보가 없는 HTTP 또는 HTTPS 프록시 주소만 입력하세요.",
+            "Enter only an HTTP or HTTPS proxy address without credentials.",
+        ),
+    ];
+    notes
+        .iter()
+        .find_map(|(key, ko, en)| message.contains(key).then(|| t(ko, en)))
+}
+
 pub(crate) fn failure(stderr: &[u8]) -> &'static str {
     let message = String::from_utf8_lossy(stderr);
+    if let Some(note) = proxy_failure(&message) {
+        return note;
+    }
+    if message.contains("invalid public certificate") {
+        return t(
+            "Pod의 공개 인증서 파일 소유자 또는 쓰기 권한이 올바르지 않습니다. 설치 계정에서 certs/server.crt 권한을 확인하세요.",
+            "Check the owner and write permissions of certs/server.crt under the Pod login.",
+        );
+    }
     if message.contains("recovery required") {
         return t(
             "외부 통신 변경을 되돌렸는지 확인할 수 없습니다. 서버에서 UFW와 자동 갱신 상태를 확인하세요.",
@@ -518,6 +665,7 @@ fn decode(req: &Request<'_>, owner: &str, bytes: &[u8]) -> Result<(Vec<u8>, Repo
             .is_some_and(|pin| pin.eq_ignore_ascii_case(&hash)),
         "{bad}"
     );
+    let bad = protocol_error();
     let policy = row["fw"].as_str().context(bad)?;
     ensure!(
         matches!(
@@ -557,6 +705,23 @@ fn decode(req: &Request<'_>, owner: &str, bytes: &[u8]) -> Result<(Vec<u8>, Repo
     let gateway = parse(&row["gateway"])?;
     let admin = pod.admin_port.map(|_| parse(&row["admin"])).transpose()?;
     ensure!(admin.is_some() || row["admin"].is_null(), "{bad}");
+    let mut outbound = Outbound::parse(&row["outbound"], root)?;
+    if !row["proxy"].is_null() {
+        let plan: caveman_pod_proxy::Plan = serde_json::from_value(row["proxy"].clone())
+            .ok()
+            .context(bad)?;
+        ensure!(
+            owner != "root"
+                && source_ok
+                && gateway.healthy
+                && policy == "owner"
+                && outbound.policy == "owner"
+                && plan.valid()
+                && (req.change == Change::Check || req.change.proxy()),
+            "{bad}"
+        );
+        outbound.proxy = Some(plan);
+    }
     Ok((
         der.clone(),
         Report {
@@ -568,7 +733,7 @@ fn decode(req: &Request<'_>, owner: &str, bytes: &[u8]) -> Result<(Vec<u8>, Repo
             can_revoke: root && owned > 0,
             change: req.change,
             changed: changed as usize,
-            outbound: Outbound::parse(&row["outbound"], root)?,
+            outbound,
             certificate: der,
             same_source: source_ok,
         },
@@ -595,6 +760,22 @@ pub(crate) fn run(
     change: Change,
     approved: Option<Ipv4Addr>,
 ) -> Result<Report> {
+    run_with_input(host, owner, pod, change, approved, None)
+}
+
+pub(crate) fn run_with_input(
+    host: &str,
+    owner: &str,
+    pod: &Pod,
+    change: Change,
+    approved: Option<Ipv4Addr>,
+    manual: Option<&str>,
+) -> Result<Report> {
+    ensure!(
+        matches!(change, Change::SetProxy(_)) == manual.is_some()
+            && manual.is_none_or(|s| caveman_pod_proxy::endpoint(s).is_ok_and(|v| v == s)),
+        "Invalid proxy selection"
+    );
     let source = source_for(pod.ip, pod.port).ok().context(t(
         "이 PC에서 서버로 가는 네트워크 경로가 없습니다. LAN 연결을 확인하세요.",
         "No route from this PC to the Pod. Check the LAN connection.",
@@ -618,7 +799,7 @@ pub(crate) fn run(
     if change == Change::Check {
         let _ = both(pod, |port, _| tcp(pod.ip, port));
     }
-    let bytes = bootstrap::network(host, owner, &req)?;
+    let bytes = bootstrap::network(host, owner, &req, manual)?;
     let (der, mut report) = decode(&req, owner, &bytes)?;
     let client = http_client(&der, source)?;
     let (gateway, admin) = both(pod, |port, admin| probe(&client, &der, pod.ip, port, admin));
@@ -650,7 +831,7 @@ pub(crate) fn lease(
             Change::EndProbe(digest)
         },
     };
-    let raw = bootstrap::network(host, owner, &req)?;
+    let raw = bootstrap::network(host, owner, &req, None)?;
     let v: Value = serde_json::from_slice(&raw).ok().context(invalid())?;
     ensure!(
         v["test_lease"] == true

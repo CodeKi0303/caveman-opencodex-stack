@@ -1,6 +1,6 @@
 [package]
 name = "cavectl"
-version = "2.0.0-alpha.6-network.1"
+version = "2.0.0-alpha.10"
 edition = "2024"
 license = "MIT"
 
@@ -14,4 +14,5 @@ tempfile = "3"
 rpassword = "7"
 zeroize = "1"
 [target.'cfg(unix)'.dependencies]
+caveman-pod-proxy = { path = "../pod-proxy" }
 rustix = { version = "1", features = ["process", "fs"] }

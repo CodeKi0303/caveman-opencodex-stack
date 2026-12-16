@@ -6,8 +6,8 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const ARCHIVE: &str = "caveman-linux-x86_64.tar.gz";
 // Pin the Linux release that ships next to ControlRoom.exe.
-const SHA256: &str = "25fefe2e78588cdcb4874b22c39bd63cc7625555a5ad0e95c0c6ed77d91282e9";
-const CAVECTL_SHA256: &str = "07d4602ac33fd53e8b8b6d2626da1efe3252ab563e92000e77b271921e128763";
+const SHA256: &str = "635f1293a6d9bf2864194a967c3dbb9af0a972050825a9be279cf6b6d5a6f758";
+const CAVECTL_SHA256: &str = "07974e5edbe84f42d74ed34b009767d06e50f864b6aa492c7eb303af4ad00229";
 const ISSUER_SHA256: &str = "f75ffbd56d9b9fdfd0ce70c1cc2f230bb8607c377c191c2ce761ad805cfffccc";
 const SCRIPT: &str = include_str!("bootstrap.sh");
 
@@ -324,13 +324,14 @@ pub(crate) fn maintenance(
 ) -> Result<Vec<u8>> {
     ensure!(admin::destination(host), "Invalid SSH account");
     let remote = maintenance_command(owner, command, action, expected)?;
-    bundle(host, &remote, command, action)
+    bundle(host, &remote, command, action, None)
 }
 
 pub(crate) fn network(
     host: &str,
     owner: &str,
     request: &crate::network::Request<'_>,
+    manual: Option<&str>,
 ) -> Result<Vec<u8>> {
     ensure!(
         admin::destination(host) && !owner.is_empty() && admin::owner(owner),
@@ -341,15 +342,50 @@ pub(crate) fn network(
         script_command("maintenance", owner),
         request.args(owner)?
     );
-    bundle(host, &remote, "cavectl network", admin::Action::Status)
+    bundle(
+        host,
+        &remote,
+        "cavectl network",
+        admin::Action::Status,
+        manual,
+    )
 }
 
-fn bundle(host: &str, remote: &str, command: &str, action: admin::Action) -> Result<Vec<u8>> {
-    let output = ssh::openssh("ssh.exe", host)?
-        .args(["-o", "ControlPath=none", "-T", "--", host, remote])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::from(open_archive()?))
-        .output()?;
+fn bundle(
+    host: &str,
+    remote: &str,
+    command: &str,
+    action: admin::Action,
+    manual: Option<&str>,
+) -> Result<Vec<u8>> {
+    let mut ssh = ssh::openssh("ssh.exe", host)?;
+    ssh.args(["-o", "ControlPath=none", "-T", "--", host, remote])
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut archive = open_archive()?;
+    let output = if let Some(endpoint) = manual {
+        use std::io::Write;
+        ensure!(
+            command == "cavectl network"
+                && caveman_pod_proxy::endpoint(endpoint).is_ok_and(|s| s == endpoint),
+            "Invalid proxy input"
+        );
+        let mut child = ssh
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut pipe = child.stdin.take().context("SSH input unavailable")?;
+        let sent =
+            writeln!(pipe, "{endpoint}").and_then(|_| std::io::copy(&mut archive, &mut pipe));
+        drop(pipe);
+        let result = child.wait_with_output()?;
+        if result.status.success() {
+            sent.context("Incomplete SSH upload")?;
+        }
+        result
+    } else {
+        ssh.stdin(Stdio::from(archive)).output()?
+    };
     if !output.status.success() {
         if output.stdout.starts_with(b"CAVE2_ERROR|") {
             bail!(
@@ -440,7 +476,7 @@ pub(crate) fn registered_pods(host: &str, owner: &str) -> Result<Vec<ssh::Pod>> 
         "Invalid SSH account"
     );
     let remote = format!("{} list", script_command("maintenance", owner));
-    let reply = bundle(host, &remote, "cavectl list", admin::Action::List)?;
+    let reply = bundle(host, &remote, "cavectl list", admin::Action::List, None)?;
     ssh::parse_pods(&reply)
 }
 

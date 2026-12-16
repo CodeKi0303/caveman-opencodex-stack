@@ -1,28 +1,28 @@
-# CaveCodex Hub v2.0.0-alpha.9 · Rust 네이티브 제어창
+# CaveCodex Hub v2.0.0-alpha.10 · 일반 사용자 Pod의 HTTPS 프록시
 
-**Windows 메인 제어창을 Rust와 Windows 기본 컨트롤로 옮겼습니다.** 제어창과 브리지는 WebView2 없이 실행됩니다. 원본 OpenCodex 대시보드는 기존과 같은 별도 WebView2 창으로 열립니다.
+**Linux에서는 접속되지만 Pod에서 `ECONNRESET`이 발생한다면 제어창에서 프록시를 검사하세요.** 일반 Linux 계정의 Pod에 HTTPS 프록시를 적용하고 원래 설정으로 복원할 수 있습니다. 서버 이미지는 Alpha.9와 같으며 기존 Pod나 Codex를 다시 설치할 필요가 없습니다.
 
 ## 설치와 업데이트
 
 | 사용 환경 | 받을 파일 |
 | --- | --- |
-| 처음 설치하거나 Alpha.6 이하를 사용 중 | [Windows x64 전체 ZIP · 792 MB](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.9/caveman-windows-x86_64.zip) |
-| 기존 Alpha.7 또는 Alpha.8 전체 폴더가 있음 | [Windows 업데이트 패치 · 7.2 MB](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.9/caveman-windows-alpha7-alpha8-patch.zip) |
-| Linux에서 직접 서버를 설치 | [Linux x86-64 도구](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.9/caveman-linux-x86_64.tar.gz)와 [서버 OCI 이미지](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.9/server.oci.tar) |
+| Alpha.9 전체 폴더가 있음 | [Windows x64 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.10/caveman-windows-alpha9-patch.zip) |
+| 처음 설치하거나 다른 버전에서 업데이트 | [Windows x64 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.10/caveman-windows-x86_64.zip) |
+| Linux에 직접 설치 | [Linux x86-64 도구](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.10/caveman-linux-x86_64.tar.gz) · [서버 OCI 이미지](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.10/server.oci.tar) |
 
-Windows에서는 기존 제어창에서 진행 중인 작업을 마치고 창을 닫으세요. 전체 ZIP은 새 폴더에 풀고, 패치는 기존 전체 폴더의 복사본에 풉니다. `CaveCodex Hub.exe`를 실행하세요. `ControlRoom.exe`도 동일한 제어창을 엽니다. 기존 브리지와 로그인, 저장된 연결을 유지할 수 있습니다.
+Windows에서 진행 중인 작업을 마치고 기존 제어창을 닫으세요. 패치는 **Alpha.9 전체 폴더의 복사본에 덮어쓰고**, 전체 ZIP은 새 폴더에 풉니다. `caveman-linux-x86_64.tar.gz`도 함께 교체해야 합니다. `CaveCodex Hub.exe`를 실행하세요. 사용 중인 브리지와 로그인은 유지할 수 있습니다.
 
-## Alpha.7 이후 달라진 점
+## 기존 Pod에서 사용하기
 
-- 메인 화면에서 한글 입력, Tab·Shift+Tab 이동, Esc로 돌아가기와 좁은 창의 기기 메뉴를 지원합니다.
-- 모델 목록을 묶어서 읽고 변경된 경우에 갱신합니다. 상태 확인 때문에 입력이나 클릭이 끊기는 문제를 수정했습니다.
-- 같은 Pod를 쓰는 Linux 기기가 다른 사용자 그룹에 등록돼 있으면 **기기 추가 → 다른 Linux PC → 상태 확인**에서 복구할 수 있습니다. SSH 계정이 해당 Pod의 소유자이고 서버 인증서와 기기 등록이 확인될 때만 제안합니다. 승인하면 기존 Linux 기기를 유지하고 Windows용 일반 기기를 추가합니다. 웹 편집 권한은 원래 Windows 프로필에 남습니다.
-- 앱 이름과 아이콘을 CaveCodex Hub로 변경했습니다. 기존 설정 경로와 명령어는 유지합니다.
+1. **SSH로 내 서버 준비 → 접속 확인**에서 Pod를 설치한 일반 Linux 계정으로 접속하세요. 기존 Pod를 선택하고 **연결 검사**를 누르세요.
+2. 이 PC에서 Pod까지 연결됐으나 외부 통신이 실패하면 프록시 화면이 열립니다. 감지한 주소를 확인하세요. SSH 환경에 값이 없다면 조직에서 허용한 주소를 직접 입력할 수 있습니다.
+3. **검사 후 적용…**을 선택하면 먼저 임시로 HTTPS 연결을 시험합니다. 성공하면 선택한 Pod의 설정을 저장하고 해당 Pod만 다시 시작합니다. 이때 연결이 잠시 중단될 수 있습니다. 재시작 직후 검사에 실패하면 이전 설정 복구를 시도합니다.
+4. 연결 검사에서 **서버에서 외부로**를 확인하세요. 되돌리려면 **프록시 설정 → 이전 설정 복원…**을 선택합니다.
+
+제어창은 일반 사용자 Pod의 UFW를 변경하지 않습니다. 인증정보가 없는 HTTP·HTTPS 프록시 주소를 지원합니다. 해당 Pod의 다른 모델 서비스에도 프록시가 적용될 수 있습니다. 수동으로 편집한 설정은 덮어쓰지 않습니다. 프록시 검사에는 모델 사용량이 발생하지 않습니다.
 
 ## 검증 범위
 
-Windows에서 한국어·영어, 창 너비 5종, 화면 배율 100%·125%·150%·200%로 1,440개 배치와 갱신 중 클릭 400회를 검사했습니다. 메인 제어창에서 WebView2 모듈과 브라우저 하위 프로세스가 로드되지 않는 것도 확인했습니다.
+Windows의 격리된 제어창과 Ubuntu 24.04의 별도 네트워크에서 시험했습니다. 실제 rootless Podman과 기존 배포 이미지에 시험용 HTTPS 응답 서버와 프록시를 연결해 연결 끊김, 적용, 설정 복원, 재시작 실패를 확인했습니다. 운영 계정이나 유료 모델 요청은 사용하지 않았습니다. Windows 실행 파일은 서명되지 않았습니다.
 
-공개 Alpha.7과 Linux 도구 및 서버 이미지가 동일하므로 기존 Pod를 다시 설치할 필요가 없습니다. 검증한 ZIP을 그대로 배포해 동봉 안내서에는 ‘로컬 시험판’으로 표기됩니다. Windows 실행 파일은 서명되지 않았습니다. Alpha.8은 로컬 시험판으로 제공했고 이 프리릴리스에 해당 변경 사항을 포함했습니다.
-
-[시작 안내](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.9/docs/CAVECODEX-HUB.ko.md) · [변경 기록](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.9/CHANGELOG.md) · [SHA256SUMS](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.9/SHA256SUMS) · [소스 태그에 기록된 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.9/release/v2.0.0-alpha.9/SHA256SUMS)
+[사용 안내](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.10/docs/CAVECODEX-HUB.ko.md) · [변경 기록](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.10/CHANGELOG.md) · [SHA256SUMS](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.10/SHA256SUMS) · [태그의 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.10/release/v2.0.0-alpha.10/SHA256SUMS)

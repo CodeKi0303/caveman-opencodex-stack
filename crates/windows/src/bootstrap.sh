@@ -24,7 +24,8 @@ personal1_control=a44e7608c7dcc5ceb42c685d37a1c9927305ab6cb39f6741787ee0a97cc5aa
 alpha6_control=491a5a9ceabc6f7a5eff8e8cd37c56711337a48f7722c40f6421b229af29bb3a
 oauth1_control=515f936abde0fbd41ab5175d6aa9c9dea62fdd4cca4221db5b015a33dae220d8
 preserve1_control=eb80402e731a8e57b1557e038f1da7787b37814c30715dab0a24b4d826a5e0fb
-recognized_control() { [[ $1 == "$preserve1_control" || $1 == "$oauth1_control" || $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
+network1_control=07d4602ac33fd53e8b8b6d2626da1efe3252ab563e92000e77b271921e128763
+recognized_control() { [[ $1 == "$network1_control" || $1 == "$preserve1_control" || $1 == "$oauth1_control" || $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
 case "$mode" in inspect|install|issuer|controller|maintenance) ;; *) exit 2 ;; esac
 fail() { printf 'CAVE2_ERROR|%s\n' "$1"; exit 1; }
 caller=$(id -un) || fail invalid_owner
@@ -129,7 +130,9 @@ checks() {
             installed=$(sha256sum <"$path" | cut -d' ' -f1)
             if [[ $owner_uid == 0 ]] && ! recognized_control "$installed"; then
                 issues+=(cavectl)
-            elif [[ $installed != "${tool_digest,,}" ]]; then
+            # Existing Alpha.7–9 personal Pods use this ZIP's verified
+            # temporary network tool. Their installed CLI can stay in place.
+            elif [[ $installed != "${tool_digest,,}" && ( $owner_uid == 0 || $installed != "$network1_control" ) ]]; then
                 printf 'CAVE2_CONTROL|legacy\n'
             fi
         fi
@@ -151,6 +154,14 @@ checks() {
 }
 if [[ $mode == inspect ]]; then checks; exit 0; fi
 
+# Only the optional, credential-free manual address precedes an archive.
+# Keep proxy values out of the SSH command line and the installed tool environment.
+manual_proxy=
+if [[ $mode == maintenance && ${6:-} == network && ${13:-} == set-proxy ]]; then
+    (( EUID != 0 )) || fail command
+    IFS= read -r -n 513 manual_proxy || fail command
+    (( ${#manual_proxy} >= 1 && ${#manual_proxy} <= 512 )) || fail command
+fi
 # Validate the complete upload before changing host packages or services.
 [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail checksum
 if (( EUID == 0 )); then
@@ -204,6 +215,7 @@ if [[ $mode == maintenance ]]; then
            $7 =~ ^[0-9.]{7,15}$ ]] || fail command
         case "$8" in
             check) [[ $# == 8 ]] || fail command ;;
+            use-proxy|set-proxy|undo-proxy) [[ $# == 9 && $EUID != 0 && $9 =~ ^[a-f0-9]{64}$ ]] || fail command ;;
             allow-gateway|allow-admin|allow-both|revoke) [[ $# == 8 && $EUID == 0 ]] || fail command ;;
             allow-outbound|enable-outbound-auto|disable-outbound-auto|revoke-outbound) [[ $# == 9 && $EUID == 0 && $9 =~ ^[a-f0-9]{64}$ ]] || fail command ;;
             begin-probe|end-probe) [[ $# == 9 && $9 =~ ^[a-f0-9]{64}$ ]] || fail command ;;
@@ -215,7 +227,14 @@ if [[ $mode == maintenance ]]; then
     fi
     [[ -x $release/bin/cavectl && ! -L $release/bin/cavectl &&
         $(sha256sum <"$release/bin/cavectl" | cut -d' ' -f1) == "${tool_digest,,}" ]] || fail checksum
-    env -i "${environment[@]}" "$release/bin/cavectl" "$@" --json </dev/null
+    if [[ $1 == network && $EUID != 0 && $8 =~ ^(check|use-proxy|set-proxy|undo-proxy)$ ]]; then
+        hint=${https_proxy:-${HTTPS_PROXY:-${all_proxy:-${ALL_PROXY:-}}}}
+        if [[ $hint == *'@'* ]]; then hint='@'; fi
+        if (( ${#hint} > 1024 )); then hint=' '; fi
+        printf '%s\0%s\0' "$hint" "$manual_proxy" | env -i "${environment[@]}" "$release/bin/cavectl" "$@" --proxy-input --json
+    else
+        env -i "${environment[@]}" "$release/bin/cavectl" "$@" --json </dev/null
+    fi
     exit 0
 fi
 if [[ $mode == controller ]]; then

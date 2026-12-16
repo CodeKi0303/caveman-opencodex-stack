@@ -103,6 +103,97 @@ fn pod_fixture(h: HWND, ready: bool) {
     );
     push(h, true);
 }
+fn proxy_fixture(h: HWND) -> Result<()> {
+    use crate::network::{Change, Endpoint, Outbound, Report, State};
+    use caveman_pod_proxy::config;
+    let ep = Endpoint {
+        state: State::Online,
+        healthy: true,
+        managed: false,
+        blocked: false,
+    };
+    let mut report = Report {
+        pod: setup::current(h).context("initial Pod missing")?,
+        source: "192.168.44.11".parse()?,
+        gateway: ep,
+        admin: Some(ep),
+        policy: "owner".into(),
+        can_revoke: false,
+        change: Change::Check,
+        changed: 0,
+        certificate: vec![8],
+        same_source: true,
+        outbound: Outbound {
+            policy: "owner".into(),
+            state: "https".into(),
+            auto: "off".into(),
+            oauth: true,
+            failure: "reset".into(),
+            proxy: Some(config::inspect("lab", "", "http://proxy.example.org:3128")),
+            ..Default::default()
+        },
+    };
+    let enabled = |id| {
+        current()
+            .buttons
+            .iter()
+            .any(|b| b.tap == Tap::Run(id) && b.enabled)
+    };
+    lan::finished_check(h, Ok(report.clone()));
+    start_page(h, OUTBOUND_PAGE, Screen::Main);
+    check_layout(h);
+    assert_eq!(text(h, PROXY_URL), "http://proxy.example.org:3128");
+    assert!(enabled(PROXY_SAVE) && !enabled(PROXY_UNDO) && !enabled(OUT_AUTO));
+    assert!(text(h, OUT_STATE).contains("ECONNRESET"));
+    assert!(!format!("{:?}", current().drawings).contains("TCP 443"));
+    preview("proxy")?;
+    assert!(!current().fields.iter().any(|f| f.id == PROXY_URL));
+    press(Tap::Fold(5));
+    assert!(current().fields.iter().any(|f| f.id == PROXY_URL));
+    check_layout(h);
+    set(h, PROXY_URL, "");
+    pump_messages();
+    assert!(!enabled(PROXY_SAVE));
+    set(h, PROXY_URL, "manual.example:3128");
+    pump_messages();
+    assert!(enabled(PROXY_SAVE));
+    press(Tap::Fold(5));
+    assert_eq!(text(h, PROXY_URL), "http://proxy.example.org:3128");
+    press(Tap::Run(OUT_BACK));
+    assert_eq!(page(), NETWORK_PAGE);
+    assert!(text(h, PROXY_URL).is_empty());
+    report.outbound.proxy = Some(config::inspect("lab", "", ""));
+    lan::finished_check(h, Ok(report.clone()));
+    assert_eq!(page(), OUTBOUND_PAGE);
+    start_page(h, OUTBOUND_PAGE, Screen::Main);
+    check_layout(h);
+    assert!(!enabled(PROXY_SAVE) && text(h, PROXY_URL).is_empty());
+    assert!(current().fields.iter().any(|f| f.id == PROXY_URL));
+    preview("proxy-manual")?;
+    let file = config::install("lab", "", "http://proxy.example.org:3128").unwrap();
+    report.outbound.proxy = Some(config::inspect("lab", &file, ""));
+    report.outbound.state = "tls".into();
+    report.outbound.status = Some(200);
+    report.outbound.failure.clear();
+    lan::finished_check(h, Ok(report.clone()));
+    start_page(h, NETWORK_PAGE, Screen::Main);
+    check_layout(h);
+    assert!(enabled(NET_EGRESS));
+    press(Tap::Run(NET_EGRESS));
+    check_layout(h);
+    assert!(enabled(PROXY_UNDO) && !enabled(PROXY_SAVE));
+    assert!(!current().fields.iter().any(|f| f.id == PROXY_URL));
+    preview("proxy-saved")?;
+    report.outbound.proxy = Some(config::inspect("lab", "HTTPS_PROXY=http://manual", ""));
+    lan::finished_check(h, Ok(report));
+    start_page(h, OUTBOUND_PAGE, Screen::Main);
+    check_layout(h);
+    assert!(!enabled(PROXY_UNDO) && !enabled(PROXY_SAVE));
+    start_page(h, PODS, Screen::Main);
+    assert!(lan::proxy(h).is_none());
+    Ok(())
+}
+
 fn check_layout(h: HWND) {
     let tree = current();
     assert!(!tree.buttons.is_empty());
@@ -204,6 +295,13 @@ pub(in crate::control) fn integration(h: HWND) -> Result<()> {
             .iter()
             .any(|b| b.tap == Tap::Run(QUICK_EXISTING) && b.enabled)
     );
+    assert!(
+        current()
+            .buttons
+            .iter()
+            .any(|b| b.tap == Tap::Run(TO_NETWORK) && b.enabled)
+    );
+    proxy_fixture(h)?;
     press(Tap::Run(TO_NEW));
     assert_eq!(text(h, POD_NAME), "opencodex2");
     assert!(!current().fields.iter().any(|f| f.id == GATEWAY_PORT));

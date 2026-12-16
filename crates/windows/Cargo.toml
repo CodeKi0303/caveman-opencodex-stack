@@ -1,6 +1,6 @@
 [package]
 name = "caveman-windows"
-version = "2.0.0-alpha.9"
+version = "2.0.0-alpha.10"
 edition = "2024"
 license = "MIT"
 
@@ -23,6 +23,7 @@ anyhow = "1"
 base64 = "0.22"
 rand = "0.8"
 caveman-client = { path = "../client" }
+caveman-pod-proxy = { path = "../pod-proxy" }
 caveman-transport = { path = "../transport" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
 serde_json = "1"

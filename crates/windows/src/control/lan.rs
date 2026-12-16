@@ -5,6 +5,7 @@ use crate::{
     network::{self, Change, Endpoint, Report, State},
     ssh::Pod,
 };
+use caveman_pod_proxy::{Mode, Plan};
 
 static REPORT: Mutex<Option<Report>> = Mutex::new(None);
 static DEPLOYMENT: Mutex<Option<crate::ssh::Deployment>> = Mutex::new(None);
@@ -79,6 +80,9 @@ fn policy(report: &Report) -> &'static str {
 // Only navigate to review. The write still requires the saved plan, the same
 // Pod and SSH source, a button click and a native confirmation.
 fn review_first(r: &Report) -> bool {
+    if proxy_first(r) {
+        return true;
+    }
     r.gateway.online()
         && r.same_source
         && !matches!(r.outbound.auto.as_str(), "conflict" | "on")
@@ -95,6 +99,18 @@ fn review_first(r: &Report) -> bool {
         )
 }
 
+pub(super) fn proxy_first(r: &Report) -> bool {
+    r.gateway.online()
+        && r.same_source
+        && r.change == Change::Check
+        && matches!(r.outbound.state.as_str(), "https" | "dns")
+        && r.outbound.proxy.as_ref().is_some_and(Plan::can_set)
+}
+
+pub(super) fn proxy(h: HWND) -> Option<Plan> {
+    current(h)?.outbound.proxy
+}
+
 pub(super) fn external_status(h: HWND) -> Option<serde_json::Value> {
     let r = current(h)?;
     let out = &r.outbound;
@@ -107,6 +123,12 @@ pub(super) fn external_status(h: HWND) -> Option<serde_json::Value> {
 }
 
 fn guide(report: &Report) -> &'static str {
+    if proxy_first(report) {
+        return t(
+            "Windows에서 Pod까지 연결됐습니다. 외부 통신에서 Linux 프록시를 검사하세요.",
+            "The Pod is reachable. Check its Linux HTTPS proxy under outbound access.",
+        );
+    }
     let admin_ok = report.admin.is_none_or(Endpoint::online);
     if report.gateway.online() && report.outbound.auto == "on" && report.outbound.stale {
         return t(
@@ -454,13 +476,13 @@ fn execute(h: HWND, change: Change, installed: bool) -> Result<()> {
         }
         Ok((
             String::new(),
-            Next::Network(network::run(
+            Next::Network(Box::new(network::run(
                 &target.host,
                 &target.owner,
                 &pod,
                 change,
                 approved,
-            )),
+            ))),
         ))
     });
     Ok(())
@@ -488,6 +510,18 @@ pub(super) fn finished_check(h: HWND, result: Result<Report>) {
             let review = review_first(&r);
             let outbound_failed = ok && matches!(r.outbound.state.as_str(), "dns" | "https");
             let msg = match r.change {
+                Change::UseProxy(_) | Change::SetProxy(_) if ok && r.outbound.reachable() => t(
+                    "프록시를 적용하고 Pod를 다시 시작했습니다. 외부 HTTPS 연결이 정상입니다.",
+                    "Applied the proxy and restarted the Pod. Outbound HTTPS is working.",
+                ),
+                Change::UseProxy(_) | Change::SetProxy(_) => t(
+                    "프록시 적용 후 현재 연결 상태를 다시 확인하세요.",
+                    "Recheck connectivity after applying the proxy.",
+                ),
+                Change::UndoProxy(_) => t(
+                    "이 Pod의 이전 프록시 설정을 복원했습니다. 외부 통신 결과를 확인하세요.",
+                    "Restored the previous proxy settings. Check outbound connectivity.",
+                ),
                 Change::EnableOutboundAuto(_) if r.outbound.auto == "on" => t(
                     "이 Pod의 자동 갱신을 켰습니다. 창을 닫아도 Linux에서 5분마다 확인합니다.",
                     "Auto-refresh is on. Linux checks every five minutes even with Control Room closed.",
@@ -515,6 +549,10 @@ pub(super) fn finished_check(h: HWND, result: Result<Report>) {
                 _ if r.outbound.auto == "conflict" => t(
                     "등록 정보가 변경되어 자동 갱신을 보류합니다. 서버 설정을 확인하세요.",
                     "Refresh registration changed. Check the server settings.",
+                ),
+                _ if proxy_first(&r) => t(
+                    "이 PC의 연결은 정상입니다. Pod의 외부 HTTPS 경로를 확인하세요.",
+                    "This PC can reach the Pod. Review the Pod's outbound HTTPS connection.",
                 ),
                 _ if review && r.outbound.stale => t(
                     "기존 규칙과 현재 주소가 다릅니다. 변경 범위를 확인하세요.",
@@ -564,6 +602,7 @@ pub(super) fn finished_check(h: HWND, result: Result<Report>) {
                 || !matches!(
                     r.change,
                     Change::Revoke
+                        | Change::UndoProxy(_)
                         | Change::AllowOutbound(_)
                         | Change::RevokeOutbound(_)
                         | Change::DisableOutboundAuto(_)
@@ -598,6 +637,7 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
     if PAGE.load(Ordering::Relaxed) == OUTBOUND_PAGE {
         match id {
             OUT_BACK => show_page(h, NETWORK_PAGE),
+            PROXY_SAVE | PROXY_UNDO => configure_proxy(h, id == PROXY_UNDO)?,
             OUT_RETRY => check_now(h, false)?,
             OUT_ALLOW | OUT_REVOKE | OUT_AUTO | OUT_AUTO_STOP => {
                 let report = current(h).context(t("다시 검사하세요.", "Check again."))?;
@@ -684,11 +724,185 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
     Ok(())
 }
 
+fn failure_reason(cause: &str) -> &'static str {
+    match cause {
+        "reset" => t(
+            "HTTPS 연결 끊김 · ECONNRESET",
+            "HTTPS connection reset · ECONNRESET",
+        ),
+        "cert" => t(
+            "HTTPS 인증서 검증 실패",
+            "HTTPS certificate verification failed",
+        ),
+        "timeout" => t("HTTPS 연결 시간 초과", "HTTPS timeout"),
+        "refused" => t("HTTPS 연결 거부", "HTTPS connection refused"),
+        "resolve" => t(
+            "프록시 또는 외부 주소 조회 실패",
+            "Proxy or destination lookup failed",
+        ),
+        "auth" => t("프록시 인증 필요", "Proxy authentication required"),
+        _ => t("HTTPS 연결 실패", "HTTPS connection failed"),
+    }
+}
+
+fn proxy_note(mode: &Mode) -> &'static str {
+    match mode {
+        Mode::Available => t(
+            "Linux SSH 계정에서 프록시를 찾았습니다. 아래 주소를 확인하세요.",
+            "Found an HTTPS proxy for this SSH login. Check the address below.",
+        ),
+        Mode::None => t(
+            "자동으로 찾지 못했습니다. 프록시가 필요하면 Linux에서 쓰는 주소를 입력하세요.",
+            "No proxy in this SSH session. If your network requires one, enter the proxy used on the server.",
+        ),
+        Mode::Protected => t(
+            "인증정보가 포함된 프록시는 가져오지 않습니다. 인증정보가 없는 승인된 주소만 입력하세요.",
+            "A saved proxy contains credentials and was not imported. Use an approved address without credentials.",
+        ),
+        Mode::Local => t(
+            "서버의 localhost 주소는 Pod 안에서 사용할 수 없습니다. Pod에서 접근할 수 있는 프록시 주소를 입력하세요.",
+            "The server's loopback address cannot be used inside the Pod. Enter a proxy reachable from the Pod.",
+        ),
+        Mode::Unsupported => t(
+            "기존 주소 형식을 지원하지 않습니다. HTTP 또는 HTTPS 프록시를 입력하세요.",
+            "The detected address is unsupported. Enter an HTTP or HTTPS proxy.",
+        ),
+        Mode::Managed => t(
+            "이 Pod에 Hub가 저장한 프록시입니다. 필요할 때 이전 설정으로 복원할 수 있습니다.",
+            "Hub manages this Pod's HTTPS proxy. You can restore the previous settings.",
+        ),
+        Mode::Custom => t(
+            "Linux에서 직접 설정한 프록시를 사용 중입니다. Hub는 해당 설정을 변경하지 않습니다.",
+            "A manually configured proxy is present. Hub will preserve it.",
+        ),
+        Mode::Conflict => t(
+            "서버 설정이 변경되었거나 파일을 검증하지 못했습니다. 기존 설정을 유지합니다.",
+            "The settings changed or could not be verified. Existing settings are kept.",
+        ),
+    }
+}
+
+fn proxy_address(raw: &str) -> Result<String> {
+    caveman_pod_proxy::endpoint(raw.trim()).map_err(|why| {
+        use caveman_pod_proxy::Invalid;
+        anyhow::anyhow!(
+            "{}",
+            match why {
+                Invalid::Credentials => t(
+                    "아이디와 암호가 없는 프록시 주소만 입력하세요.",
+                    "Enter a proxy address without a username or password."
+                ),
+                Invalid::Local => t(
+                    "Pod에서 접근 가능한 프록시 주소를 입력하세요. localhost는 사용할 수 없습니다.",
+                    "Use a reachable proxy. Loopback addresses are not supported."
+                ),
+                _ => t(
+                    "프록시 주소를 확인하세요. 예시  http://proxy.example.org:3128",
+                    "Check the address, e.g. http://proxy.example.org:3128"
+                ),
+            }
+        )
+    })
+}
+
+fn proxy_choice(plan: &Plan, raw: &str, undo: bool) -> Result<(Change, Option<String>)> {
+    let invalid = t(
+        "먼저 프록시 설정을 다시 확인하세요.",
+        "Recheck the current proxy settings first.",
+    );
+    if undo {
+        ensure!(plan.can_undo(), "{invalid}");
+        return Ok((Change::UndoProxy(plan.review), None));
+    }
+    ensure!(plan.can_set(), "{invalid}");
+    let endpoint = proxy_address(raw)?;
+    if plan.address.as_ref() == Some(&endpoint) {
+        Ok((Change::UseProxy(plan.review), None))
+    } else {
+        Ok((Change::SetProxy(plan.review), Some(endpoint)))
+    }
+}
+
+fn configure_proxy(h: HWND, undo: bool) -> Result<()> {
+    let target = setup::selected(h)?;
+    let r = current(h).context(t("먼저 다시 검사하세요.", "Check again first."))?;
+    ensure!(
+        PAGE.load(Ordering::Relaxed) == OUTBOUND_PAGE
+            && !target.owner.is_empty()
+            && target.owner != "root"
+            && r.gateway.online()
+            && r.same_source
+            && r.policy == "owner"
+            && r.outbound.policy == "owner"
+            && r.pod.active
+            && !r.certificate.is_empty(),
+        "{}",
+        t(
+            "해당 Pod의 소유자 계정으로 다시 검사하세요.",
+            "Recheck as the owner of the selected Pod."
+        )
+    );
+    let plan = r
+        .outbound
+        .proxy
+        .as_ref()
+        .context("Proxy settings unavailable")?;
+    let raw = zeroize::Zeroizing::new(text(h, PROXY_URL));
+    let choice = proxy_choice(plan, &raw, undo);
+    if choice.is_err() {
+        set(h, PROXY_URL, "")
+    }
+    let (change, manual) = choice?;
+    let name = &r.pod.name;
+    let link = manual
+        .as_ref()
+        .or(plan.address.as_ref())
+        .context("Proxy address missing")?;
+    let dest = r.outbound.domains();
+    let note = if undo {
+        t(&format!("‘{name}’의 기존 설정을 복원하고 이 Pod만 다시 시작할까요?\n\n제거할 프록시    {link}\n프록시가 필요한 환경에서는 외부 통신이 중지될 수 있습니다."),
+            &format!("Restore the previous settings and restart only {name}?\n\nRemove    {link}\nOutbound connections may stop if a proxy is required.")).to_owned()
+    } else {
+        t(&format!("‘{name}’에서 이 프록시를 검사하고 적용할까요?\n\n{link}\n검사 대상    {dest}\n\n검사에 성공하면 이 Pod의 HTTPS 요청에 적용하고 Pod를 다시 시작합니다. 다른 모델 서비스도 영향을 받을 수 있습니다. 기존 로그인과 방화벽은 유지합니다."),
+            &format!("Test this proxy and apply it to {name}?\n\n{link}\nTest hosts    {dest}\n\nIf the test passes, the Pod will restart with this HTTPS proxy. Other model providers on this Pod may be affected. Sign-ins and firewall rules are preserved.")).to_owned()
+    };
+    if !confirm(h, &note) {
+        return Ok(());
+    }
+    clear();
+    show_page(h, NETWORK_PAGE);
+    let heading = if undo {
+        t(
+            "기존 프록시 설정을 복원하고 Pod를 다시 시작합니다.",
+            "Restoring the previous proxy settings and restarting the Pod.",
+        )
+    } else {
+        t(
+            "임시 연결을 검사합니다. 성공하면 이 Pod만 다시 시작하고 HTTPS를 재검사합니다.",
+            "Testing the proxy. On success, only this Pod will restart before HTTPS is checked again.",
+        )
+    };
+    task(h, heading, move || {
+        Ok((
+            String::new(),
+            Next::Network(Box::new(network::run_with_input(
+                &target.host,
+                &target.owner,
+                &r.pod,
+                change,
+                Some(r.source),
+                manual.as_deref(),
+            ))),
+        ))
+    });
+    Ok(())
+}
+
 fn external_label(r: &Report) -> String {
     let out = &r.outbound;
     let status = match out.state.as_str() {
         "dns" => t("DNS 확인 실패", "DNS lookup failed").to_owned(),
-        "https" => t("DNS 정상 · HTTPS 실패", "DNS OK · HTTPS failed").to_owned(),
+        "https" => failure_reason(&out.failure).to_owned(),
         "tls" => format!(
             "{} · HTTP {}",
             t("DNS·TLS 정상", "DNS and TLS OK"),
@@ -758,10 +972,45 @@ pub(super) fn render_outbound(h: HWND) -> i32 {
     enable(h, OUT_AUTO, false);
     enable(h, OUT_AUTO_STOP, false);
     enable(h, OUT_REVOKE, false);
+    enable(h, PROXY_SAVE, false);
+    enable(h, PROXY_UNDO, false);
+    enable(h, PROXY_URL, false);
+    set(h, PROXY_URL, "");
     let Some(r) = current(h) else {
         return OUT_RETRY;
     };
     let m = &r.outbound;
+    if m.policy == "owner" {
+        set(h, OUT_STATE, &external_label(&r));
+        if let Some(plan) = &m.proxy {
+            let can_set = r.gateway.online() && plan.can_set();
+            let can_undo = r.gateway.online() && plan.can_undo();
+            enable(h, PROXY_SAVE, can_set);
+            enable(h, PROXY_URL, can_set);
+            enable(h, PROXY_UNDO, can_undo);
+            if can_set && let Some(endpoint) = &plan.address {
+                set(h, PROXY_URL, endpoint)
+            }
+            set(h, OUT_NOTICE, proxy_note(&plan.mode));
+            if can_set {
+                return if plan.address.is_some() {
+                    PROXY_SAVE
+                } else {
+                    PROXY_URL
+                };
+            }
+        } else {
+            set(
+                h,
+                OUT_NOTICE,
+                t(
+                    "이 Pod의 소유자 계정과 같은 LAN의 직접 SSH 연결을 확인한 뒤 다시 검사하세요.",
+                    "Recheck from a direct LAN connection with the SSH account that owns the Pod.",
+                ),
+            );
+        }
+        return OUT_RETRY;
+    }
     let ip =
         m.ip.map(|i| i.to_string())
             .unwrap_or_else(|| t("사용 불가", "Unavailable").into());
@@ -874,5 +1123,47 @@ pub(super) fn render_outbound(h: HWND) -> i32 {
         OUT_ALLOW
     } else {
         OUT_BACK
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+    #[test]
+    fn select_only_a_reviewed_proxy_action() {
+        let plan = caveman_pod_proxy::config::inspect("pod", "", "proxy:3128");
+        assert_eq!(
+            proxy_choice(&plan, "HTTP://PROXY:3128/", false).unwrap(),
+            (Change::UseProxy(plan.review), None)
+        );
+        assert_eq!(
+            proxy_choice(&plan, "office:3128", false).unwrap(),
+            (
+                Change::SetProxy(plan.review),
+                Some("http://office:3128".into())
+            )
+        );
+        for invalid in [
+            "",
+            "http://u:p@service",
+            "localhost:1337",
+            "http://127.0.0.1:8080",
+            "https://a\nKEY=X",
+        ] {
+            assert!(proxy_choice(&plan, invalid, false).is_err());
+        }
+        assert!(proxy_choice(&plan, "", true).is_err());
+        let file = caveman_pod_proxy::config::install("pod", "", "http://proxy:3128").unwrap();
+        let saved = caveman_pod_proxy::config::inspect("pod", &file, "");
+        assert_eq!(
+            proxy_choice(&saved, "", true).unwrap(),
+            (Change::UndoProxy(saved.review), None)
+        );
+        assert!(proxy_choice(&saved, "new:3128", false).is_err());
+        let custom = caveman_pod_proxy::config::inspect("pod", "HTTPS_PROXY=http://corp", "");
+        assert!(
+            proxy_choice(&custom, "", true).is_err()
+                && proxy_choice(&custom, "new:3128", false).is_err()
+        );
     }
 }

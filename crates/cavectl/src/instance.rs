@@ -485,6 +485,9 @@ impl Instance {
                     .arg(&cert),
             )?;
         }
+        // A rootless SSH session can inherit a group-writable umask. Avoid
+        // creating a certificate that the later LAN identity check rejects.
+        fs::set_permissions(&cert, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         private(&key, false)?;
         checked(
             tool("openssl")
@@ -578,7 +581,7 @@ fn proxy_input(opts: &Install) -> Result<zeroize::Zeroizing<String>> {
 
 // Accept only explicit assignments. In particular, Podman's bare variable
 // syntax and arbitrary env names must not import values from the service host.
-fn render_proxy(contents: &str) -> Result<zeroize::Zeroizing<String>> {
+pub(crate) fn render_proxy(contents: &str) -> Result<zeroize::Zeroizing<String>> {
     let mut rendered = zeroize::Zeroizing::new(String::new());
     let mut names = HashSet::new();
     let mut bypass = vec!["localhost", "127.0.0.1", "::1", "host.containers.internal"];

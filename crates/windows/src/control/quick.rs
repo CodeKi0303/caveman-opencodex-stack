@@ -66,7 +66,7 @@ pub(super) fn present(h: HWND, page: ResultPage) {
             },
         );
     }
-    if page.connected {
+    if page.connected && !page.report.as_ref().is_some_and(lan::proxy_first) {
         show_page(h, LOCAL)
     } else if let Some(r) = page.report {
         lan::finished_check(h, Ok(r));

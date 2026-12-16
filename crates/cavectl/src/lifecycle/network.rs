@@ -1,11 +1,12 @@
-//! LAN diagnostics run as the inspected login. Only root can make a change,
-//! and only for the source of the current direct SSH connection.
+//! LAN diagnostics run as the inspected login. Only root can alter UFW.
+//! Private proxy settings belong to the verified owner of the rootless Pod.
 use super::*;
 use anyhow::anyhow;
 use sha2::{Digest, Sha256};
 use std::{env, fmt::Write as _, net::Ipv4Addr};
 
 mod firewall;
+mod proxy;
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Operation {
@@ -20,6 +21,9 @@ enum Operation {
     RevokeOutbound,
     BeginProbe,
     EndProbe,
+    UseProxy,
+    SetProxy,
+    UndoProxy,
 }
 
 #[derive(clap::Args)]
@@ -36,6 +40,9 @@ pub(crate) struct Request {
     operation: Operation,
     /// Digest of the verified Pod and exact outbound destinations reviewed by the user.
     review: Option<String>,
+    /// Read the login's proxy hint and optional manual endpoint over a pipe.
+    #[arg(long)]
+    proxy_input: bool,
 }
 
 impl Request {
@@ -133,8 +140,7 @@ pub(super) fn run(paths: &Layout, r: Request, json: bool) -> Result<()> {
     use Operation::*;
     let p = check_snapshot(paths, &r)?;
     let der = certificate(paths, &p)?;
-    let gateway_ok = health(paths, &p).is_ok_and(|s| s["maintenance"] == false);
-    let admin_ok = p.admin_port.is_some_and(|port| admin_up(paths, &p, port));
+    let mut gateway_ok = health(paths, &p).is_ok_and(|s| s["maintenance"] == false);
     let peer = ssh_pair();
     let same_source =
         peer == Some((r.client, p.bind)) && r.client.is_private() && r.client != p.bind;
@@ -146,6 +152,19 @@ pub(super) fn run(paths: &Layout, r: Request, json: bool) -> Result<()> {
         firewall::inspect(&p, r.client)
     };
     let mut changed = 0;
+    let proxy_change = matches!(r.operation, UseProxy | SetProxy | UndoProxy);
+    let input = proxy::Input::read(&r, paths.system)?;
+    if proxy_change {
+        ensure!(
+            !paths.system && same_source && gateway_ok && json && r.proxy_input,
+            "proxy permission denied"
+        );
+        proxy::apply(paths, &p, &r, &input)?;
+        gateway_ok = health(paths, &p).is_ok_and(|s| s["maintenance"] == false);
+    }
+    let proxy_plan = (!paths.system && same_source && gateway_ok && r.proxy_input)
+        .then(|| proxy::describe(paths, &p, &input));
+    let admin_ok = p.admin_port.is_some_and(|port| admin_up(paths, &p, port));
     if matches!(r.operation, BeginProbe | EndProbe) {
         ensure!(same_source && json, "network permission denied");
         let digest = r
@@ -164,8 +183,11 @@ pub(super) fn run(paths: &Layout, r: Request, json: bool) -> Result<()> {
         r.operation,
         AllowOutbound | EnableOutboundAuto | DisableOutboundAuto | RevokeOutbound
     );
-    ensure!(outbound == r.review.is_some(), "invalid review scope");
-    if !r.read_only() && !outbound {
+    ensure!(
+        (outbound || proxy_change) == r.review.is_some(),
+        "invalid review scope"
+    );
+    if !r.read_only() && !outbound && !proxy_change {
         ensure!(paths.system && same_source, "network permission denied");
         check_snapshot(paths, &r)?;
         let (add, remove) = if r.operation == Revoke {
@@ -226,7 +248,7 @@ pub(super) fn run(paths: &Layout, r: Request, json: bool) -> Result<()> {
                 "source_match":same_source, "certificate_der":der,
                 "fw":state, "gateway":report(false,gateway_ok),
                 "admin":p.admin_port.map(|_|report(true,admin_ok)),
-                "changed":changed,"owned":owned.len(),"outbound":egress,
+                "changed":changed,"owned":owned.len(),"outbound":egress, "proxy":proxy_plan,
             })
         );
     } else {

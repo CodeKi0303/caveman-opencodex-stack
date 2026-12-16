@@ -1,4 +1,4 @@
-"""Create the CaveCodex Hub full Windows ZIP and the Alpha.7/Alpha.8 overlay."""
+"""Create the CaveCodex Hub full Windows ZIP and the Alpha.9 overlay."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -10,15 +10,16 @@ ROOT = Path(__file__).resolve().parents[2]
 tools = runpy.run_path(str(Path(__file__).with_name("package-quick-setup.py")))
 digest, hashes, include = (tools[k] for k in ("digest", "hashes", "include"))
 require, safe_name = tools["require"], tools["safe_name"]
-PREVIOUS = "a85a2c8dfcbce33af08d9eb460ef66649ae5c92af88ce9b2df653438679aa6b3"
-TAG = "2.0.0-alpha.9"
-PREFIX = "CaveCodex-Hub-Alpha9"
+PREVIOUS = "ab7cb20e9848010a2aa5ce3e6115f577839cb5eef7a0f929f6cbd9dd55afa5e8"
+TAG = "2.0.0-alpha.10"
+NEW_TOOLS = "635f1293a6d9bf2864194a967c3dbb9af0a972050825a9be279cf6b6d5a6f758"
+PREFIX = "CaveCodex-Hub-Alpha10"
 NAME = "CaveCodex Hub.exe"
 GUIDE = "docs/CAVECODEX-HUB.ko.md"
 
 
 def build(inputs):
-    require(digest(inputs.base) == PREVIOUS, "Use the published Alpha.7 Windows ZIP")
+    require(digest(inputs.base) == PREVIOUS, "Use the published Alpha.9 Windows ZIP")
     out = inputs.output.resolve(strict=True)
     folder = out / (PREFIX + "-Windows")
     full = folder.with_suffix(".zip")
@@ -43,14 +44,17 @@ def build(inputs):
                 "Browser engine in a native executable")
     for resource in ("src/pc_agent.py", "src/bootstrap.sh", "assets/hub-64.png"):
         require((source / resource).read_bytes() in gui, "Rebuild ControlRoom after editing " + resource)
-    for pin in (tools["IMAGE_SHA"], tools["TOOLS_SHA"], *tools["CLI"].values()):
+    require(digest(inputs.linux) == NEW_TOOLS, "Expected Alpha.10 Linux archive")
+    for pin in (tools["IMAGE_SHA"], NEW_TOOLS, *tools["CLI"].values()):
         require(pin.encode() in gui, "Missing package pin")
     guide = (ROOT / GUIDE).read_bytes().replace(b"\r\n", b"\n")
     require(TAG.encode() in guide, "Verify the Windows guide")
     files = {NAME: gui, "ControlRoom.exe": gui, "Bridge.exe": bridge,
-             "CaveCodex Hub.ico": mark, GUIDE: guide, "START-HERE.ko.md": guide}
+             "CaveCodex Hub.ico": mark, GUIDE: guide, "START-HERE.ko.md": guide,
+             tools["LINUX"]: inputs.linux.read_bytes()}
     for doc in ("README.md", "CHANGELOG.md", "THIRD_PARTY.md", "docs/CODEX-POOL-OAUTH.ko.md",
-                "docs/QUICK-SETUP.ko.md", "docs/V2-WINDOWS.md"):
+                "docs/QUICK-SETUP.ko.md", "docs/V2-WINDOWS.md", "docs/V2-LINUX.md",
+                "docs/V2-RELEASE.md", "docs/POD-CONNECTIVITY.ko.md"):
         files[doc] = (ROOT / doc).read_bytes().replace(b"\r\n", b"\n")
     with ZipFile(inputs.base) as base:
         prior = hashes(base)
@@ -96,7 +100,7 @@ def build(inputs):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("base", "bin", "output"):
+    for option in ("base", "bin", "linux", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--verify-base", action="append", default=[], type=Path)
     build(parser.parse_args())
