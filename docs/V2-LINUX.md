@@ -1,6 +1,6 @@
 # Linux에서 Caveman v2 설치와 운영
 
-[Alpha.13 시작 안내](PERSONAL.md) · [공유 모델과 기기별 동기화](PERSONAL.md#여러-로컬-모델-연결하기)
+[Alpha.14 시작 안내](PERSONAL.md) · [공유 모델과 기기별 동기화](PERSONAL.md#여러-로컬-모델-연결하기)
 
 대상 환경은 Ubuntu 24.04·26.04 LTS와 Debian 13의 x86_64입니다. 각 배포판의 실제 로그인 세션과 재부팅 검증은 진행 중입니다. 서버에는 Podman과 Quadlet이 필요합니다. SSH 로그인 계정이 자신이 설치한 Pod를 소유합니다. 일반 사용자는 rootless Podman과 사용자 systemd를, root는 root 소유 Podman과 시스템 systemd를 사용합니다. 기존 Pod를 관리하려면 원래 설치한 계정으로 직접 SSH에 접속하세요. 모델 요청은 클라이언트의 로컬 브리지에서 서버의 LAN 주소로 HTTPS를 통해 직접 전송됩니다. 관리용 웹 서버나 SSH 터널은 필요하지 않습니다.
 

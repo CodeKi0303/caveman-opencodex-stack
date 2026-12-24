@@ -277,6 +277,18 @@ pub(super) fn reason(code: &str) -> &'static str {
             "Linux 기기의 사용자 등록이 다릅니다. 기기 추가에서 SSH 계정과 기존 등록을 확인하세요.",
             "This PC is not registered to the active user. Check the destination account and profile.",
         ),
+        "pod_pin" => t(
+            "기기의 저장된 인증서 지문이 현재 Pod와 다릅니다. Windows에서 원래 연결을 선택하세요. 기존 등록은 유지했습니다.",
+            "The saved certificate fingerprint differs from the current Pod. Select the original Windows connection. Registration unchanged.",
+        ),
+        "pod_policy" => t(
+            "기기와 Pod의 인증 방식이 다릅니다. 현재 연결의 인증 방식을 확인하세요. 기존 등록은 유지했습니다.",
+            "The device and Pod use different sign-in modes. Check the selected connection. Registration unchanged.",
+        ),
+        "pod_address" => t(
+            "IP 주소 또는 포트가 다르고 현재 기기 등록을 확인할 수 없습니다. 원래 연결과 SSH 계정을 확인하세요.",
+            "The address or port changed and device membership could not be confirmed. Check the saved connection and SSH login.",
+        ),
         "different_server" => t(
             "저장된 주소·인증서·인증 방식과 현재 Pod 정보를 대조할 수 없습니다. Windows의 저장된 연결과 대상 SSH 계정을 확인하세요. 기존 연결은 유지했습니다.",
             "Cannot match the saved address, certificate or sign-in mode to the active Pod. Check the saved Windows connection and SSH login. No changes made.",

@@ -148,12 +148,12 @@ def verify_owner(a,state):
     if not state.get("fingerprint"):
         need(not state.get("device"),"different_server")
         return
-    need(state["fingerprint"]==a["fingerprint"] and state["ip"]==a["ip"] and state["port"]==a["port"]
-         and state["auth"]==a["auth"],"different_server")
+    need(all(state.get(k)==a[k] for k in ("fingerprint","ip","port","auth")),"different_server")
     if state.get("scope"):need(a["scope"]==state["scope"],"wrong_user")
     if state.get("device"):
         profile=read_json(STORE/"profiles"/(name(state["device"])+".json"))
         need(profile.get("name")==state["device"],"identity")
+        need(profile.get("mode")==a["auth"],"different_server")
         user_binding(a,profile)
     elif not state.get("scope"):
         raise Problem("wrong_user")
@@ -172,9 +172,9 @@ def reconnect_plan(a,state):
     def address(data):return f"https://{data['ip']}:{data['port']}"
     pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(profile["ca_pem"])).hexdigest()
     def matches(data):
-        return (profile.get("url")==address(data) and pin==data["fingerprint"]
-                and profile.get("mode")==data["auth"])
-    need(matches(state) or matches(a),"identity")
+        return (pin==data.get("fingerprint") and profile.get("mode")==data.get("auth")
+                and profile.get("url")==f"https://{data.get('ip')}:{data.get('port')}")
+    need(matches(a) or matches(state),"identity")
     tag=hashlib.sha256((a["scope"]+"/"+device).encode()).hexdigest()
     member=state.get("scope")==a["scope"] and tag in a["allowed"]
     # Only reuse the old credential when the original certificate, policy
@@ -215,6 +215,10 @@ def inspect_binding(a):
         if a.get("recover") is True and str(reason) in ("different_server","wrong_user"):
             plan=reconnect_plan(a,state)
             if plan:return plan
+            if str(reason)=="different_server":
+                if state.get("fingerprint")!=a["fingerprint"]:raise Problem("pod_pin")
+                if state.get("auth")!=a["auth"]:raise Problem("pod_policy")
+                raise Problem("pod_address")
         if str(reason)!="wrong_user" or not state.get("device"):raise
         device=name(state["device"])
         need(state.get("fingerprint")==a["fingerprint"] and state.get("ip")==a["ip"]
@@ -685,6 +689,16 @@ def reconnect_client(a,state):
     old=dict(state)
     path=STORE/"profiles"/(old["device"]+".json")
     original=path.read_bytes()
+    destination={k:a[k] for k in ("ip","port","auth","fingerprint","scope")}
+    if not replace and previous["applied"] and check_unit() and json.loads(original)["url"]==f"https://{a['ip']}:{a['port']}":
+        # Only the install receipt is stale. Verify the running bridge and
+        # correct the receipt without stopping it or touching app settings.
+        current={**state,**destination}
+        result=summary(current)
+        need(result["verified"] and result["applied"],"probe")
+        save(current)
+        state.update(destination)
+        return result
     catalog=STORE/("catalog-"+old["device"]+".json")
     need(not catalog.is_symlink() and (not catalog.exists() or catalog.stat().st_size<=16*LIMIT),"catalog")
     cached=catalog.read_bytes() if catalog.exists() else None
@@ -699,7 +713,7 @@ def reconnect_client(a,state):
     if running:system("stop",UNIT)
     try:
         need(not check_unit(),"bridge")
-        state.update({k:a[k] for k in ("ip","port","auth","fingerprint","scope")})
+        state.update(destination)
         if replace:
             # Never give the old credential to a new certificate or group.
             # Import a fresh non-admin profile, leaving the previous one saved.

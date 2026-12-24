@@ -135,11 +135,12 @@ class Enrollment(unittest.TestCase):
         (pod / "instance.json").write_text(json.dumps(dict(bind=q["ip"], port=q["port"], auth=q["auth"])))
         # Only service management and bridge endpoints are emulated. All
         # client invocations, credential files and config edits are real.
-        bridge = SimpleNamespace(running=True, active=0)
+        bridge = SimpleNamespace(running=True, active=0, stops=0)
 
         def system(command, *args, **kw):
             if command in ("stop", "disable"):
                 bridge.running = False
+                bridge.stops += 1
             elif command in ("enable", "restart"):
                 bridge.running = True
 
@@ -237,7 +238,9 @@ class Enrollment(unittest.TestCase):
         offer = g["inspect_binding"](check)
         self.assertEqual(offer["binding"], "repair")
         repair = dict(check, op="install", strategy="repair", reconnect=offer["token"])
+        stops = bridge.stops
         self.assertTrue(g["reconnect_client"](repair, state)["verified"])
+        self.assertEqual(bridge.stops, stops)
         self.assertEqual(snapshot(), before)
         # The existing profile and receipt still point at the old gateway.
         with socket.socket() as unused:
