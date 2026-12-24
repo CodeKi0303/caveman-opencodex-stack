@@ -145,7 +145,9 @@ def user_binding(a,profile):
          and tag in a["allowed"],"wrong_user")
 
 def verify_owner(a,state):
-    if not state.get("fingerprint"):return
+    if not state.get("fingerprint"):
+        need(not state.get("device"),"different_server")
+        return
     need(state["fingerprint"]==a["fingerprint"] and state["ip"]==a["ip"] and state["port"]==a["port"]
          and state["auth"]==a["auth"],"different_server")
     if state.get("scope"):need(a["scope"]==state["scope"],"wrong_user")
@@ -155,6 +157,44 @@ def verify_owner(a,state):
         user_binding(a,profile)
     elif not state.get("scope"):
         raise Problem("wrong_user")
+
+def reconnect_plan(a,state):
+    # Inspect only Hub-managed child devices, never an SSH owner's own
+    # registration. The controller obtained allowed[] from the live gateway.
+    device=state.get("device","")
+    if not re.fullmatch("pc[wl][0-9a-f]{24}",device):return None
+    need(STORE.resolve()==STORE and (STORE/"profiles").resolve()==STORE/"profiles"
+         and not (STORE/"active").is_symlink() and (STORE/"active").read_text()==device,"identity")
+    path=STORE/"profiles"/(device+".json")
+    profile=read_json(path)
+    need(path.stat().st_uid==UID and profile.get("name")==device and not profile.get("admin_key")
+         and 19000<=state["local"]<20000 and profile.get("port")==state["local"],"identity")
+    def address(data):return f"https://{data['ip']}:{data['port']}"
+    pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(profile["ca_pem"])).hexdigest()
+    def matches(data):
+        return (profile.get("url")==address(data) and pin==data["fingerprint"]
+                and profile.get("mode")==data["auth"])
+    need(matches(state) or matches(a),"identity")
+    tag=hashlib.sha256((a["scope"]+"/"+device).encode()).hexdigest()
+    member=state.get("scope")==a["scope"] and tag in a["allowed"]
+    # Only reuse the old credential when the original certificate, policy
+    # and live membership all match. A URL alone proves none of these.
+    if member and pin==a["fingerprint"] and profile["mode"]==a["auth"]:
+        kind="repair"
+    elif member or (profile["url"]==address(a) and pin==a["fingerprint"]
+                    and state.get("scope")==a["scope"]):
+        kind="replace"
+    else:
+        return None
+    changes=[k for k in ("ip","port","fingerprint","auth") if state.get(k)!=a[k]]
+    if not member:changes.append("membership")
+    if not changes:changes.append("profile")
+    # Bind consent to the old account, receipt and actual profile as well as
+    # the requested destination. Never send credentials in a preflight.
+    spec=[kind,ACCOUNT.pw_name,state,profile,a["ip"],a["port"],a["auth"],a["fingerprint"],a["scope"]]
+    token=hashlib.sha256(json.dumps(spec,sort_keys=True).encode()).hexdigest()
+    return dict(binding=kind,account=ACCOUNT.pw_name,token=token,local=state["local"],
+                changes=changes,previous=pin)
 
 def inspect_binding(a):
     # A read-only preflight before any installers or credentials are sent.
@@ -172,6 +212,9 @@ def inspect_binding(a):
     try:
         verify_owner(a,state)
     except Problem as reason:
+        if a.get("recover") is True and str(reason) in ("different_server","wrong_user"):
+            plan=reconnect_plan(a,state)
+            if plan:return plan
         if str(reason)!="wrong_user" or not state.get("device"):raise
         device=name(state["device"])
         need(state.get("fingerprint")==a["fingerprint"] and state.get("ip")==a["ip"]
@@ -188,7 +231,10 @@ def inspect_binding(a):
             not (HOME/".local/share/caveman/instances").is_dir()):
             return {"binding":"other"}
         return {"binding":"owner","account":ACCOUNT.pw_name,"device":device}
-    return {"binding":"current","has_cli":bool(state.get("version"))}
+    result={"binding":"current","has_cli":bool(state.get("version"))}
+    if a.get("recover") is True and state.get("device") and a.get("client_sha"):
+        result["reusable"]=state.get("client_sha")==a["client_sha"]==file_id(CLIENT)
+    return result
 
 def get_npm(path,limit,dest=None):
     c=http.client.HTTPSConnection(ENDPOINT,context=ssl.create_default_context(),timeout=55)
@@ -609,7 +655,95 @@ def install_client(a,state):
     origin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(a["cert"])).hexdigest()
     need(origin==a["fingerprint"],"identity")
     need("cli_size" not in a,"payload")
-    configure_client(a,state,origin,sys.stdin.buffer.read(40*LIMIT+1))
+    return configure_client(a,state,origin,sys.stdin.buffer.read(40*LIMIT+1))
+
+def approved_reconnect(a,state):
+    # Recompute after acquiring the device lock, including on the second
+    # SSH connection carrying a newly issued encrypted registration.
+    plan=reconnect_plan(a,state)
+    need(plan and plan["token"]==a.get("reconnect") and plan["binding"]==a.get("strategy")
+         and a.get("recover") is True,"binding_changed")
+    need(file_id(CLIENT)==state["client_sha"]==a["client_sha"],"modified_client")
+    previous=client("status")
+    need(previous["profile"]==state["device"] and previous["port"]==state["local"]
+         and not previous["admin"] and service_owned(),"identity")
+    if check_unit():
+        need(bridge_alive(state) and
+             endpoint("127.0.0.1",state["local"],"/healthz").get("active_requests")==0,"busy_bridge")
+    return previous
+
+def reconnect_client(a,state):
+    previous=approved_reconnect(a,state)
+    replace=a["strategy"]=="replace"
+    if replace:
+        need(a["op"]=="enroll" and state["local"]==a["local"] and a["device"]!=state["device"],"identity")
+        check_gateway(a)
+    else:
+        need(a["op"]=="install","binding_changed")
+    need(not CFG.is_symlink() and not CONF.is_symlink() and
+         not (HOME/".config/caveman-client/managed.json").exists(),"other_profile")
+    old=dict(state)
+    path=STORE/"profiles"/(old["device"]+".json")
+    original=path.read_bytes()
+    catalog=STORE/("catalog-"+old["device"]+".json")
+    need(not catalog.is_symlink() and (not catalog.exists() or catalog.stat().st_size<=16*LIMIT),"catalog")
+    cached=catalog.read_bytes() if catalog.exists() else None
+    running=check_unit()!=0
+    # The previous gateway may be unreachable. The CLI's apply command
+    # synchronizes online, so retain the exact managed files for rollback.
+    backup=[]
+    if replace and previous["applied"]:
+        for item in (CFG,STORE/"managed.json"):
+            need(not item.is_symlink() and item.is_file() and item.stat().st_size<4*LIMIT,"unsafe")
+            backup.append((item,item.read_bytes(),stat.S_IMODE(item.stat().st_mode)))
+    if running:system("stop",UNIT)
+    try:
+        need(not check_unit(),"bridge")
+        state.update({k:a[k] for k in ("ip","port","auth","fingerprint","scope")})
+        if replace:
+            # Never give the old credential to a new certificate or group.
+            # Import a fresh non-admin profile, leaving the previous one saved.
+            if previous["applied"]:client("restore",code="restore")
+            del state["device"]
+            enroll(a,state)
+        else:
+            profile=json.loads(original)
+            profile["url"]=f"https://{a['ip']}:{a['port']}"
+            if profile!=json.loads(original):
+                atomic(path,json.dumps(profile,indent=2).encode())
+            on(state)
+        result=summary(state)
+        need(result["verified"] and result["applied"],"probe")
+        return result
+    except Exception:
+        # Keep the original registration and restore the active profile even
+        # if the new gateway is offline. Restoring must not need a network.
+        try:
+            if check_unit():system("stop",UNIT)
+            if replace:
+                active=client("status")
+                if active["profile"]!=old["device"]:
+                    need(active["profile"]==a["device"],"identity")
+                    if active["applied"]:client("restore",code="restore")
+                    client("activate",old["device"])
+                    client("forget",a["device"])
+                    (STORE/("catalog-"+a["device"]+".json")).unlink(missing_ok=True)
+                if previous["applied"] and not client("status")["applied"]:
+                    for item,contents,mode in reversed(backup):
+                        atomic(item,contents,mode)
+            else:
+                atomic(path,original)
+                if cached is None:catalog.unlink(missing_ok=True)
+                else:atomic(catalog,cached)
+                if not previous["applied"] and client("status")["applied"]:
+                    client("restore",code="restore")
+            state.clear()
+            state.update(old)
+            save(state)
+            if running:system("enable","--now",UNIT)
+        except Exception:
+            raise Problem("recovery_failed")
+        raise
 
 def configure_client(a,state,origin,archive):
     need(len(archive)<40*LIMIT and hashlib.sha256(archive).hexdigest()==a["bundle_sha"],"payload")
@@ -622,6 +756,12 @@ def configure_client(a,state,origin,archive):
     private_dir(STORE)
     if CLIENT.exists():
         need(file_id(CLIENT)==state.get("client_sha"),"modified_client")
+    if "reconnect" in a:
+        if a.get("strategy")=="replace":
+            approved_reconnect(a,state)
+            # No change yet. Ask Windows for an encrypted registration.
+            return {"configured":False,"local":state["local"],"pending":a["reconnect"]}
+        return reconnect_client(a,state)
     changed=file_id(CLIENT)!=a["client_sha"]
     running=False
     if changed and state.get("device") and service_owned():
@@ -893,6 +1033,10 @@ def dispatch():
             private_dir(path)
             need(not any(path.iterdir()),"conflict")
         state={"kind":"caveman.control.1","uid":UID}
+    if "reconnect" in a:
+        need(op in ("install","enroll") and state.get("device"),"binding_changed")
+        if op=="enroll":return reconnect_client(a,state)
+        return install_client(a,state)
     verify_owner(a,state)
     if op=="cli-login":return device_login(state)
     if op=="install":install_client(a,state)

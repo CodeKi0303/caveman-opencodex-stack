@@ -278,8 +278,16 @@ pub(super) fn reason(code: &str) -> &'static str {
             "This PC is not registered to the active user. Check the destination account and profile.",
         ),
         "different_server" => t(
-            "이 PC는 다른 Pod에 등록돼 있습니다. 기존 연결을 유지합니다.",
-            "This PC belongs to a different Pod. Existing enrollment preserved.",
+            "저장된 주소·인증서·인증 방식과 현재 Pod 정보를 대조할 수 없습니다. Windows의 저장된 연결과 대상 SSH 계정을 확인하세요. 기존 연결은 유지했습니다.",
+            "Cannot match the saved address, certificate or sign-in mode to the active Pod. Check the saved Windows connection and SSH login. No changes made.",
+        ),
+        "binding_changed" => t(
+            "확인 후 기기 등록 정보가 변경됐습니다. 상태 확인을 다시 실행하세요.",
+            "Registration changed after inspection. Check the device again.",
+        ),
+        "recovery_failed" => t(
+            "이전 설정 복원을 완료하지 못했습니다. 기기에서 브리지 상태와 저장된 연결을 확인하세요.",
+            "Could not finish restoring settings. Check the bridge and saved connection on the device.",
         ),
         "busy_bridge" => t(
             "이 PC에 진행 중인 요청이 있습니다. 완료 후 다시 시도하세요.",
@@ -583,11 +591,12 @@ fn context_for(p: &client::Profile, scope: &client::remote_pc::Scope) -> Result<
     );
     let pin = STANDARD.decode(dashboard::cert_hash(&p.ca_pem)?)?;
     let fingerprint = pin.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let allowed = scope
+    let mut allowed = scope
         .devices
         .iter()
         .map(|id| format!("{:x}", Sha256::digest(format!("{}/{id}", scope.scope))))
         .collect::<Vec<_>>();
+    allowed.sort_unstable();
     Ok(
         json!({"ip":address.ip(),"port":address.port(),"auth":p.mode,
         "scope":scope.scope,"allowed":allowed,"fingerprint":fingerprint}),
@@ -601,6 +610,21 @@ fn provision(
     mut q: Value,
 ) -> Result<Value> {
     let (archive_sha, client_sha) = bootstrap::client_pins();
+    // A Hub update can leave the local list empty while the remote device
+    // and its bridge are still healthy. Recover the entry without reinstalling.
+    if q["reusable"] == true {
+        let mut status = q.clone();
+        status["op"] = json!("status");
+        if let Ok(mut current) = target.call(&status, None)
+            && current["configured"] == true
+            && current["applied"] == true
+            && current["running"] == true
+            && current["verified"] == true
+        {
+            current["reused"] = json!(true);
+            return Ok(current);
+        }
+    }
     let mut archive = Vec::new();
     bootstrap::open_archive()?
         .take(40 * 1024 * 1024)
@@ -618,6 +642,13 @@ fn provision(
     let prep = target.call(&q, Some(&archive))?;
     if prep["configured"] == true {
         return Ok(prep);
+    }
+    if let Some(token) = q.get("reconnect") {
+        ensure!(
+            q["strategy"] == "replace" && prep.get("pending") == Some(token),
+            "{}",
+            reason("binding_changed")
+        );
     }
     let local = prep["local"]
         .as_u64()
@@ -657,15 +688,24 @@ fn provision(
     if let Err(err) = &result {
         // Do not invalidate a completed import on a lost SSH reply. Verify
         // the target has no device before rolling back a pending enrollment.
-        q["op"] = json!("status");
-        q["allowed"] = json!([format!(
-            "{:x}",
-            Sha256::digest(format!("{}/{device}", scope.scope))
-        )]);
-        if target
-            .call(&q, None)
-            .is_ok_and(|r| r["configured"] == false)
-        {
+        let unused = if let Some(token) = q.get("reconnect") {
+            let mut probe = context_for(p, scope)?;
+            probe["op"] = json!("check-binding");
+            probe["recover"] = json!(true);
+            target
+                .call(&probe, None)
+                .is_ok_and(|r| r["binding"] == "replace" && r.get("token") == Some(token))
+        } else {
+            q["op"] = json!("status");
+            q["allowed"] = json!([format!(
+                "{:x}",
+                Sha256::digest(format!("{}/{device}", scope.scope))
+            )]);
+            target
+                .call(&q, None)
+                .is_ok_and(|r| r["configured"] == false)
+        };
+        if unused {
             client::remote_pc::revoke(p, &device).map_err(|_| {
                 anyhow::anyhow!(
                     "{} ({device})",
@@ -744,9 +784,23 @@ fn perform(
         q["version"] = json!(requested);
     }
     if matches!(task, Task::Status | Task::Install)
-        && let Some(note) = recovery::inspect(target, &p, &q)?
+        && let Some(note) = recovery::inspect(target, &p, &mut q, window)?
     {
         return Ok(note);
+    }
+    let recovered = q["strategy"] == "repair";
+    let replaced = q["strategy"] == "replace";
+    if recovered || replaced {
+        // Recheck the signed-in account and live membership after review.
+        let current = client::remote_pc::scope(&p)?;
+        ensure!(
+            current.can_enroll
+                && models::identify(&client::load()?) == models::identify(&p)
+                && current.scope == scope.scope
+                && context_for(&p, &current)?["allowed"] == q["allowed"],
+            "{}",
+            reason("binding_changed")
+        );
     }
     let mut reply = if task == Task::Install {
         provision(target, &p, &scope, q)?
@@ -761,6 +815,7 @@ fn perform(
     } else {
         target.call(&q, None)?
     };
+    let reused = reply["reused"] == true;
     let mut summary = render(target, task, &reply)?;
     if task == Task::Install && reply["cli_state"] == "missing" {
         let install = (|| -> Result<(Value, String)> {
@@ -807,6 +862,22 @@ fn perform(
                 "\r\nDevice connected. Retry Codex CLI sign-in on its device page.",
             ));
         }
+    }
+    if reused {
+        summary.push_str(t(
+            "\r\n기존 등록과 브리지를 확인해 이 기기를 목록에 다시 추가했습니다.",
+            "Existing registration and bridge verified. Device restored to the list.",
+        ));
+    } else if recovered {
+        summary.push_str(t(
+            "\r\n기존 기기 ID를 유지하고 연결 정보를 복구했습니다.",
+            "Reconnected with the existing device ID.",
+        ));
+    } else if replaced {
+        summary.push_str(t(
+            "\r\n이전 프로필을 보관하고 새 등록으로 연결했습니다.",
+            "New registration connected. Previous profile saved.",
+        ));
     }
     remember(&p, target, &reply)?;
     Ok(summary)
