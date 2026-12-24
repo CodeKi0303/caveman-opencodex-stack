@@ -1,142 +1,36 @@
-name: Verify CaveCodex Hub Alpha.13
+name: Publish CaveCodex Hub Alpha.13
 on:
   push:
     branches: ['release/publish-v2.0.0-alpha.13']
 permissions:
-  contents: read
+  contents: write
   actions: read
+concurrency: cavehub-alpha13-publish
 jobs:
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 30
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_RELEASE_LTO: 'false'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
-      CARGO_TERM_COLOR: never
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Set release path mapping
-        shell: pwsh
-        run: |
-          "RUSTFLAGS=--remap-path-prefix=$env:GITHUB_WORKSPACE=. --remap-path-prefix=$env:USERPROFILE=/builder" >> $env:GITHUB_ENV
-          rustc --version
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            target/release
-          key: hub13-msvc-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
-          restore-keys: |
-            hub13-msvc-${{ hashFiles('Cargo.lock') }}-
-            hub13-msvc-
-      - name: Test Windows control panel and client
-        run: cargo test --locked --release -p caveman-client -p caveman-windows
-      - name: Test native windows and all DPI levels in a temporary profile
-        shell: pwsh
-        run: |
-          $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "hub-test-$env:GITHUB_RUN_ID")
-          $env:CAVEMAN_UI_CHECK="empty-local-profile"
-          $env:CAVEMAN_CLIENT_HOME="$sandbox\client"
-          $env:CODEX_HOME="$sandbox\codex"
-          $env:CLAUDE_CONFIG_DIR="$sandbox\claude"
-          $env:CLAUDE_USER_DATA_DIR="$sandbox\desktop"
-          $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER="$sandbox\no-web-engine"
-          cargo test --locked --release -p caveman-windows --lib -- control::tests::native_control_room --ignored --exact --test-threads=1 --nocapture
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Test-Path "$sandbox\client\active") -or (Test-Path "$sandbox\codex\auth.json")) { throw 'Unexpected profile writes' }
-      - uses: actions/download-artifact@v4
-        with:
-          name: hub-tools
-          path: hub-tools
-          run-id: 51503992559
-          github-token: ${{ github.token }}
-      - name: Build Windows with the tested Linux release
-        shell: pwsh
-        run: |
-          if ((Get-FileHash crates/windows/src/bootstrap.rs).Hash -ne (Get-FileHash hub-tools/bootstrap.rs).Hash) { throw 'pins differ' }
-          cargo build --locked --release -p caveman-windows --bins
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          mkdir patch
-          python scripts/v2/package-hub.py --pod-patch --bin target/release --linux hub-tools/caveman-linux-x86_64.tar.gz --output patch
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-patch
-          path: patch/*.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 2
-      - name: Connect, restore and reapply in clean and existing Windows profiles
-        shell: pwsh
-        run: |
-          $bundle = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "cli-$env:GITHUB_RUN_ID")
-          $name = "codex-0.177.4-win32-x64.tgz"
-          curl.exe --retry 3 -fsSL "https://registry.npmjs.org/@openai/codex/-/$name" -o "$bundle\$name"
-          if ((Get-FileHash "$bundle\$name").Hash -ne "1974a4c0f4d21b92f01a957c4f98b638abf82c98232c66830743048e4dcbffb1") { throw 'CLI digest mismatch' }
-          foreach ($kind in @("existing","fresh")) {
-            $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "port-test-$kind-$env:GITHUB_RUN_ID")
-            $env:CAVEMAN_PORT_TEST="isolated-only"
-            $env:CAVEMAN_CLIENT_HOME="$sandbox\client"
-            $env:CODEX_HOME="$sandbox\codex"
-            $env:CLAUDE_CONFIG_DIR="$sandbox\claude"
-            $env:CLAUDE_USER_DATA_DIR="$sandbox\claude-data"
-            $env:LOCALAPPDATA="$sandbox\Local"
-            if ($kind -eq "fresh") { $env:CAVEMAN_TEST_CLI_BUNDLE="$bundle" }
-            cargo test --locked --release -p caveman-windows --lib -- control::local_bridge::tests::connect_codex_with_busy_port --ignored --exact --test-threads=1 --nocapture
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-  device:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+      TAG: v2.0.0-alpha.13
+      SOURCE: 7b931c705a06bb62bed9f04fad5fdf678af453d1
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: hub-tools
-          path: hub-tools
-          run-id: 51503992559
-          github-token: ${{ github.token }}
-      - name: Verify enrollment with the actual shipping client
-        run: |
-          set -euo pipefail
-          cargo fmt --all --check
-          cmp hub-tools/bootstrap.rs crates/windows/src/bootstrap.rs
-          echo "1f95dae263cc54964dfc4b7c3fe5b804ad76d879f4f3a299b04f91ff908dca19  hub-tools/caveman-linux-x86_64.tar.gz" | sha256sum -c -
-          tar -xzf hub-tools/caveman-linux-x86_64.tar.gz bin/caveman-client
-          CAVEMAN_TEST_CLIENT="$PWD/bin/caveman-client" python3 tests/v2/pc_enrollment.py -v
-      - name: Verify offline CLI installation, updates and recovery
-        run: |
-          set -euo pipefail
-          mkdir cli
-          export CAVEMAN_TEST_CLI_BUNDLE="$PWD/cli"
-          for ver in 0.177.3 0.177.4; do
-            file="codex-$ver-linux-x64.tgz"
-            curl -fLsS --retry 3 "https://registry.npmjs.org/@openai/codex/-/$file" -o "cli/$file"
-          done
-          echo '1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008  cli/codex-0.177.3-linux-x64.tgz' | sha256sum -c -
-          echo '59e1a39c26fefa79dc757aaaa0bdcb5416d68b0cb27f0f810b63f653c3709182  cli/codex-0.177.4-linux-x64.tgz' | sha256sum -c -
-          python3 tests/v2/pc_device_login.py -v
-          python3 tests/v2/pc_cli_packages.py -v
-          node --test tests/v2/*test.cjs
-  assemble:
-    needs: windows
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
+          ref: 7b931c705a06bb62bed9f04fad5fdf678af453d1
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: windows-patch
           path: ready
-      - name: Assemble and validate full and incremental releases
+          run-id: 51504935337
+          github-token: ${{ github.token }}
+      - name: Verify source and tested Windows artifact
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "2a2430f3c15c2af385a2c116ee05be653e92a474"
+          echo "6debcb9ef1a53b30c80025fc49c3466873229f1a6ebc8af4266c1e2b4701b337  ready/caveman-windows-alpha12-patch.zip" | sha256sum -c -
+      - name: Reassemble and compare all files to the release manifest
         run: |
           set -euo pipefail
           curl -fsSL --retry 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.0.0-alpha.12/caveman-windows-x86_64.zip" -o alpha12.zip
@@ -157,3 +51,13 @@ jobs:
           sha256sum caveman-windows-x86_64.zip caveman-windows-alpha12-patch.zip caveman-linux-x86_64.tar.gz server.oci.tar > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
+          cmp SHA256SUMS "../release/$TAG/SHA256SUMS"
+      - name: Publish verified GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+          test -z "$refs"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --prerelease --latest=false --notes-file docs/V2-RELEASE.md --title "CaveCodex Hub $TAG · 여러 로컬 모델과 기기 연결" ready/caveman-windows-x86_64.zip ready/caveman-windows-alpha12-patch.zip ready/caveman-linux-x86_64.tar.gz ready/server.oci.tar ready/SHA256SUMS
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName,targetCommitish,url
