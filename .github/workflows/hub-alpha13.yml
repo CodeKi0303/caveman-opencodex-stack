@@ -1,0 +1,68 @@
+name: Verify CaveCodex Hub Alpha.13
+on:
+  push:
+    branches: ['release/publish-v2.0.0-alpha.13']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+      CARGO_TERM_COLOR: never
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set release path mapping
+        shell: pwsh
+        run: |
+          "RUSTFLAGS=--remap-path-prefix=$env:GITHUB_WORKSPACE=. --remap-path-prefix=$env:USERPROFILE=/builder" >> $env:GITHUB_ENV
+          rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target/release
+          key: hub13-msvc-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            hub13-msvc-${{ hashFiles('Cargo.lock') }}-
+            hub13-msvc-
+      - name: Test Windows control panel and client
+        run: cargo test --locked --release -p caveman-client -p caveman-windows
+      - name: Test native windows and all DPI levels in a temporary profile
+        shell: pwsh
+        run: |
+          $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "hub-test-$env:GITHUB_RUN_ID")
+          $env:CAVEMAN_UI_CHECK="empty-local-profile"
+          $env:CAVEMAN_CLIENT_HOME="$sandbox\client"
+          $env:CODEX_HOME="$sandbox\codex"
+          $env:CLAUDE_CONFIG_DIR="$sandbox\claude"
+          $env:CLAUDE_USER_DATA_DIR="$sandbox\desktop"
+          $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER="$sandbox\no-web-engine"
+          cargo test --locked --release -p caveman-windows --lib -- control::tests::native_control_room --ignored --exact --test-threads=1 --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Test-Path "$sandbox\client\active") -or (Test-Path "$sandbox\codex\auth.json")) { throw 'Unexpected profile writes' }
+  pod:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Use the published Pod image in disposable test networks
+        run: |
+          set -euo pipefail
+          if ! command -v podman || ! command -v slirp4netns; then
+            sudo apt-get update -qq && sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
+          fi
+          curl -fsSL --retry 3 -o server.oci.tar "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.0.0-alpha.12/server.oci.tar"
+          echo 'd62d7c2d19fa24d49c522dc3e2216bd0433756337d34ca75c991fd70ebe70d92  server.oci.tar' | sha256sum -c -
+          podman load -i server.oci.tar
+          podman tag b4cdc90f88ad830d8e284871e6e5aa506e6756c141a5f64ff433a83e8ed4b4fb localhost/caveman-stack:test-alpha13
+          python3 tests/v2/shared_model_smoke.py --image localhost/caveman-stack:test-alpha13
