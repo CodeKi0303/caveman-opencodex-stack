@@ -241,3 +241,14 @@ test('missing, ambiguous, inactive or unauthenticated provider replies fail clos
   ])
     await assert.rejects(inspect(edit));
 });
+
+test('update snapshots retain both model-derived and compact shared provider names', async () => {
+  for (const [name, shared] of [['caveman-local-lab-code',true],['cvm-123abcdef',true],['regular',false]]) {
+    const result = await inspect(({settings,rows}) => {
+      settings.providers[name] = settings.providers['caveman-local'];
+      delete settings.providers['caveman-local'];
+      rows.find(row => row.name === 'caveman-local').name = name;
+    });
+    assert.equal(JSON.parse(result).shared,shared);
+  }
+});

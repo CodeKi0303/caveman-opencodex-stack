@@ -127,7 +127,8 @@ function snapshot(key, config, active, mainLogin, clientFiles = [], slots = {}) 
     accounts: ids.sort(),
     main: mainLogin,
     clients: clientFiles.map(([path, data]) => hmac('client', path, data)).sort(),
-    shared: Object.hasOwn(config.providers, 'caveman-local'),
+    shared: Object.keys(config.providers).some(name =>
+      /^(?:caveman-local(?:-[a-z0-9-]+)?|cvm-[a-f0-9]{9})$/.test(name)),
     settings: hmac(
       'routing',
       config.defaultProvider ?? 'openai',

@@ -63,7 +63,6 @@ pub(super) fn pair(h: HWND, report: crate::network::Report, allow_web: bool) -> 
             "Checking Codex installation and connection.",
         ),
         move || {
-            win_cli::prepare()?;
             let message = pair_verified(&target, &report, web)?;
             Ok((quick::finish_login(handle, message), Next::Home))
         },
@@ -101,23 +100,16 @@ pub(super) fn pair_verified(
             "Pod certificate changed. Check again."
         )
     );
-    if let Ok(mut current) = client::load()
+    if let Ok(current) = client::load()
         && current.url == pod.endpoint()
         && current.mode == if pod.forward { "forward" } else { "server" }
         && crate::dashboard::cert_hash(&current.ca_pem)
             .is_ok_and(|fp| fp == STANDARD.encode(fingerprint))
     {
-        if !client::is_applied()? {
-            return apply_active(true);
-        }
-        reconnect()?;
-        local_bridge::wait(&mut current)?;
-        client::sync(&current)?;
-        return Ok(t(
-            "기존 기기 등록으로 다시 연결했습니다.",
-            "Reconnected the existing device.",
-        )
-        .into());
+        // Validate managed settings on reconnect too. Older registrations
+        // may have applied only Claude because no CLI had been detected.
+        let codex_only = !client::is_applied()? || client::managed_codex_only()?;
+        return connect_apps(codex_only);
     }
     let id = format!("winpc{:012x}", OsRng.r#gen::<u64>() & 0xffffffffffff);
     let mut random = Zeroizing::new([0u8; 32]);
@@ -136,7 +128,7 @@ pub(super) fn pair_verified(
         &password,
     )?;
     let mut imported = false;
-    let result = switch_prepared(true, || {
+    let result = switch(true, || {
         let p = client::import_checked(&envelope, &password, |p| {
             ensure!(
                 p.url == pod.endpoint()
@@ -331,8 +323,8 @@ pub(super) fn problem(code: &str) -> &'static str {
             "Add the model host to the Pod's NO_PROXY list first.",
         ),
         "exists" => t(
-            "이미 caveman-local 연결이 있습니다. 기존 연결은 유지했습니다. 원본 OpenCodex에서 변경하세요.",
-            "caveman-local already exists. Edit it in OpenCodex.",
+            "이미 연결된 모델이거나 공급자 이름이 사용 중입니다. 기존 연결은 유지했습니다. 다른 모델 ID를 입력하세요.",
+            "This model is already connected or the provider name is in use. Existing connections were kept. Enter another model ID.",
         ),
         "verify" => t(
             "등록 후 모델 노출을 확인하지 못했습니다. 다시 추가하기 전에 OpenCodex의 공급자와 모델 목록을 확인하세요.",
@@ -343,8 +335,8 @@ pub(super) fn problem(code: &str) -> &'static str {
             "OpenCodex could not process this operation.",
         ),
         "account" => t(
-            "OpenAI 풀에 사용 가능한 계정이 필요합니다. 계정 상태를 확인하세요. 공유 모델은 caveman-local/모델ID로 입력합니다.",
-            "Check eligible OpenAI pool accounts. Shared models use caveman-local/model-id.",
+            "OpenAI 풀의 계정 상태를 확인하세요. 공유 모델은 모델 목록에 표시된 공급자/모델ID를 입력합니다.",
+            "Check eligible OpenAI pool accounts. For a shared model, use the full provider/model ID from the catalog.",
         ),
         "answer" => t(
             "응답은 받았지만 Codex 완료 또는 정답을 확인하지 못했습니다.",
@@ -645,10 +637,16 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
         SHARED_TEST | SHARED_ADD => {
             input = local_request(h)?;
             let endpoint = text(h, SHARED_URL);
+            let model = text(h, SHARED_MODEL);
+            let selection = if model.trim().is_empty() {
+                t("목록의 모든 모델", "All models in this catalog")
+            } else {
+                model.trim()
+            };
             let scope = if id == SHARED_ADD {
                 t(
-                    "이 개인 Pod에 caveman-local을 추가하고 선택한 모델을 표시합니다. 기존 OpenAI 로그인과 기본 모델은 유지합니다.",
-                    "Add caveman-local on this Pod. Keep existing OpenAI login and default model.",
+                    "이 Pod에 별도 공급자로 연결합니다. 기존 모델, OpenAI 로그인과 기본 모델은 유지합니다.",
+                    "Connect under a separate provider. Keep existing models, OpenAI login and the default model.",
                 )
             } else {
                 t(
@@ -670,7 +668,7 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
             if !confirm(
                 h,
                 &format!(
-                    "{}  ·  {}\n{}\n\n{scope}\n\n{warning}",
+                    "{}  ·  {}\n{}\n{selection}\n\n{scope}\n\n{warning}",
                     target.host, selected.name, endpoint
                 ),
             ) {
@@ -734,16 +732,26 @@ fn operation_message(id: i32, v: &Value) -> Result<String> {
         SHARED_TEST|SHARED_ADD=>{
             let count=v["count"].as_u64().filter(|c|*c>0).context(problem("catalog"))?;
             ensure!(v["registered"]==(id==SHARED_ADD),"{}",problem("verify"));
+            let provider = if id == SHARED_ADD {
+                let name=v["provider"].as_str().filter(|s| !s.is_empty() && s.len()<=64 &&
+                    s.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'-')).context(problem("verify"))?;
+                format!("{name}/")
+            } else {
+                String::new()
+            };
             let items=v["preview"].as_array().into_iter().flatten()
-               .filter_map(Value::as_str).filter(|id|caveman_transport::valid_model_slug(id))
+               .filter_map(Value::as_str).map(|id|format!("{provider}{id}"))
+               .filter(|id|caveman_transport::valid_model_slug(id))
                .take(12).collect::<Vec<_>>().join(", ");
+            ensure!(!items.is_empty(), "{}", problem("verify"));
             let outcome=if id==SHARED_ADD{
-                t("연결됨 · 기기에서 동기화하세요. 검사에는 caveman-local/모델ID를 사용하세요.",
-                   "Connected. Sync devices and test caveman-local/model-id.")
+                return Ok(format!("{}  ·  {items}\r\n{}", t("연결됨", "Connected"),
+                    t("기기 동기화 후 위 전체 ID로 검사하세요.",
+                      "Sync devices and test with the full ID above.")));
             }else if v["exists"]==true{problem("exists")}else{
                 t("목록 확인 완료 · 저장하지 않았습니다.","Catalog checked. No changes saved.")
             };
-            format!("{} {count}    ·    {outcome}\\r\\n{items}",t("모델","Models"))
+            format!("{} {count}    ·    {outcome}\r\n{items}",t("모델","Models"))
         }
         _=>String::new(),
     };
@@ -783,5 +791,20 @@ mod tests {
         assert!(operation_message(SHARED_ADD, &v).is_err());
         let msg = operation_message(SHARED_TEST, &v).unwrap();
         assert!(msg.contains("useful-model") && !msg.contains("bad input"));
+    }
+
+    #[test]
+    fn registration_shows_the_qualified_model_id() {
+        let mut v = serde_json::json!({"registered":true,"count":1,
+            "provider":"caveman-local-team-code","preview":["Team/Code:Q4"]});
+        let msg = operation_message(SHARED_ADD, &v).unwrap();
+        assert!(
+            msg.lines()
+                .next()
+                .unwrap()
+                .contains("caveman-local-team-code/Team/Code:Q4")
+        );
+        v["provider"] = serde_json::json!("bad/name");
+        assert!(operation_message(SHARED_ADD, &v).is_err());
     }
 }

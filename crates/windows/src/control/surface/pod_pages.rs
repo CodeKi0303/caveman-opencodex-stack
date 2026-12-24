@@ -359,8 +359,8 @@ fn shared(f: &mut Flow<'_>) {
         Some(go(t("돌아가기", "Back"), SHARED_BACK)),
     );
     f.hint(t(
-        "각 개인 Pod에 같은 모델 주소와 본인에게 발급된 키를 사용합니다.",
-        "Use the same model address and your own API key on each Pod.",
+        "모델 ID를 바꿔 여러 모델을 연결할 수 있습니다. 검사할 때는 연결 후 표시된 전체 ID를 사용하세요.",
+        "Enter a different model ID to add another model. Test using the full ID shown after connecting.",
     ));
     f.input(
         SHARED_URL,

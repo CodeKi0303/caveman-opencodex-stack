@@ -1,10 +1,10 @@
-# CaveCodex Hub v2.0.0-alpha.12 · Pod 구성 요소 온라인 업데이트
+# CaveCodex Hub v2.0.0-alpha.13 · Pod 구성 요소 온라인 업데이트
 
-## Alpha.11에서 패치 적용
+## Alpha.12에서 패치 적용
 
-[릴리스](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.12)에서 `caveman-windows-alpha11-patch.zip`을 받으세요. 처음 설치하거나 다른 버전을 사용하는 경우 `caveman-windows-x86_64.zip`을 새 폴더에 풀고 3단계부터 진행하세요.
+[릴리스](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.13)에서 `caveman-windows-alpha12-patch.zip`을 받으세요. 처음 설치하거나 다른 버전을 사용하는 경우 `caveman-windows-x86_64.zip`을 새 폴더에 풀고 3단계부터 진행하세요.
 
-1. 실행 중인 작업을 마친 뒤 Windows 제어창을 닫습니다. 기존 **Alpha.11 전체 폴더**를 복사합니다.
+1. 실행 중인 작업을 마친 뒤 Windows 제어창을 닫습니다. 기존 **Alpha.12 전체 폴더**를 복사합니다.
 2. 패치 ZIP을 복사본에 풀고 같은 이름의 파일을 덮어씁니다. `CaveCodex Hub.exe`, `ControlRoom.exe`, `caveman-linux-x86_64.tar.gz`를 한 세트로 유지합니다. 기존 폴더에 있는 서버 이미지를 사용합니다.
 3. 새 폴더 또는 복사본의 **CaveCodex Hub.exe**를 열고 **SSH로 내 서버 준비 → 접속 확인**에서 원래 Pod를 설치한 계정으로 연결합니다. 새 Pod를 만들 필요가 없습니다.
 
@@ -25,7 +25,7 @@
 
 ## Linux 명령
 
-Alpha.12 관리 도구로 아래 명령을 실행할 수 있습니다. `lab`은 실제 Pod 이름으로 바꿉니다.
+Alpha.13 관리 도구로 아래 명령을 실행할 수 있습니다. `lab`은 실제 Pod 이름으로 바꿉니다.
 
 ```bash
 cavectl update lab --check --json
@@ -36,7 +36,7 @@ cavectl update lab --latest
 
 ## 소스에서 패치 빌드
 
-Linux x86-64에서 `musl` 도구와 해당 Rust 타깃을 준비합니다. Alpha.11의 [Linux 도구 원본](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.11/caveman-linux-x86_64.tar.gz)을 저장소 루트에 `base.tar.gz`로 저장합니다. 패키징은 Python 3.11 이상에서 실행합니다.
+Linux x86-64에서 `musl` 도구와 해당 Rust 타깃을 준비합니다. Alpha.12의 [Linux 도구 원본](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.12/caveman-linux-x86_64.tar.gz)을 저장소 루트에 `base.tar.gz`로 저장합니다. 패키징은 Python 3.11 이상에서 실행합니다.
 
 ```bash
 cargo build --locked --release --target x86_64-unknown-linux-musl -p cavectl

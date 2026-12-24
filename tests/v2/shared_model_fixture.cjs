@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const lookup = new Map(['alice','bob'].map(name =>
   ['Bearer ' + fs.readFileSync('/fixture/' + name, 'utf8').trim(), name]));
+const models = ['lab-code','lab-chat'];
 const totals = Object.fromEntries(['alice','bob','public'].map(k => [k,{catalog:0,completion:0}]));
 let rejected=0;
 const send=(res,status,data)=>{
@@ -17,7 +18,7 @@ const app=(req,res)=>{
   }
   if(req.url==='/v1/models' && req.method==='GET') {
     totals[name].catalog++;
-    return send(res,200,{object:'list',data:[{id:'lab-code',object:'model',owned_by:'fixture'}]});
+    return send(res,200,{object:'list',data:models.map(id => ({id,object:'model',owned_by:'fixture'}))});
   }
   if(!['/v1/chat/completions','/v1/responses'].includes(req.url) || req.method!=='POST') return send(res,404,{});
   let body='';
@@ -26,7 +27,7 @@ const app=(req,res)=>{
   req.on('end',()=>{
     let input;
     try{input=JSON.parse(body)}catch{return send(res,400,{})}
-    if(input.model!=='lab-code')return send(res,404,{});
+    if(!models.includes(input.model))return send(res,404,{});
     totals[name].completion++;
     const item={id:'chatcmpl-lab',created:Math.floor(Date.now()/1000),model:input.model};
     const sum=body.match(/Compute (\d{3}) plus (\d{3})/);

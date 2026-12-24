@@ -231,8 +231,8 @@ impl Form {
             317,
             439,
             t(
-                "모델 ID 또는 caveman-local/모델ID",
-                "Model ID or caveman-local/model-id",
+                "모델 ID 또는 공급자/모델ID",
+                "Model ID or provider/model-id",
             ),
         );
         self.button(
@@ -327,7 +327,7 @@ impl Form {
                 "Allow unencrypted HTTP on a trusted private network",
             ),
         );
-        self.body(556,355,t("모델은 caveman-local/모델ID로 추가됩니다. 기기의 openai 설정과 Pod의 OpenAI 로그인은 유지됩니다.","Local models use caveman-local/model-id. Keep Codex on openai and preserve Pod login."));
+        self.body(556,355,t("모델 ID를 바꿔 여러 모델을 추가할 수 있습니다. 연결 결과에 표시된 전체 ID로 검사하세요.","Enter another ID to add more models. Test with the full ID shown after connecting."));
         self.button(SHARED_BACK, LEFT, 427, 180, t("Pod 구성", "Back to Pod"));
         self.button(
             SHARED_TEST,
