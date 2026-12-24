@@ -1,6 +1,6 @@
 # OpenCodex 대시보드와 PC별 연결
 
-[Alpha.14 시작 안내](PERSONAL.md) · [공유 모델과 기기별 동기화](PERSONAL.md#여러-로컬-모델-연결하기)
+[Alpha.15 시작 안내](PERSONAL.md) · [공유 모델과 기기별 동기화](PERSONAL.md#여러-로컬-모델-연결하기)
 
 ## 웹 화면 열기
 

@@ -1,8 +1,14 @@
 # Linux에서 Caveman v2 설치와 운영
 
-[Alpha.14 시작 안내](PERSONAL.md) · [공유 모델과 기기별 동기화](PERSONAL.md#여러-로컬-모델-연결하기)
+[Alpha.15 시작 안내](PERSONAL.md) · [공유 모델과 기기별 동기화](PERSONAL.md#여러-로컬-모델-연결하기)
 
 대상 환경은 Ubuntu 24.04·26.04 LTS와 Debian 13의 x86_64입니다. 각 배포판의 실제 로그인 세션과 재부팅 검증은 진행 중입니다. 서버에는 Podman과 Quadlet이 필요합니다. SSH 로그인 계정이 자신이 설치한 Pod를 소유합니다. 일반 사용자는 rootless Podman과 사용자 systemd를, root는 root 소유 Podman과 시스템 systemd를 사용합니다. 기존 Pod를 관리하려면 원래 설치한 계정으로 직접 SSH에 접속하세요. 모델 요청은 클라이언트의 로컬 브리지에서 서버의 LAN 주소로 HTTPS를 통해 직접 전송됩니다. 관리용 웹 서버나 SSH 터널은 필요하지 않습니다.
+
+## 수동 설치 기기의 모델 동기화
+
+Alpha.15 클라이언트를 설치한 사용자 계정에서 기존 연결과 같은 환경으로 실행하세요. `caveman-client sync-settings --check`는 적용 상태와 원인을 조회하며 설정과 목록을 변경하거나 서버에 결과를 전송하지 않습니다. 일반 반영은 `caveman-client sync-settings`를 사용하세요.
+
+이 기기의 직접 수정 내용을 덮어쓸 때만 `caveman-client sync-settings --force --confirm`을 실행합니다. 변경 전의 설정과 관리 기록은 클라이언트 저장소의 `sync-backups`에 저장합니다. 기본 경로는 `~/.config/caveman-client/sync-backups`이며 `CAVEMAN_CLIENT_HOME`을 설정했다면 해당 디렉터리 아래에 저장합니다. 백업에는 인증 정보가 포함될 수 있습니다. 결과의 `state`가 `applied`인지 확인한 뒤 새 Codex 세션을 시작하세요.
 
 ## 설치 파일 준비
 

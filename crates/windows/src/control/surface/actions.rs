@@ -24,6 +24,7 @@ pub(super) fn permitted(page: i32, cmd: i32) -> bool {
                     | PC_JOIN
                     | PC_STATUS
                     | PC_SYNC
+                    | PC_FORCE
                     | PC_UPDATE
                     | PC_INSTALL
                     | PC_APPLY
@@ -34,7 +35,13 @@ pub(super) fn permitted(page: i32, cmd: i32) -> bool {
             ),
             PERSONAL | MODEL_EDITOR => matches!(
                 cmd,
-                LOAD_MODELS | MODEL_PUSH | MODEL_SAVE | DASHBOARD_SYNC | SHARED_OPEN | APPLY_CODEX
+                LOAD_MODELS
+                    | MODEL_PUSH
+                    | MODEL_SAVE
+                    | DASHBOARD_SYNC
+                    | MODEL_FORCE
+                    | SHARED_OPEN
+                    | APPLY_CODEX
             ),
             SAVED => matches!(cmd, ACTIVATE | REMOVE | ISSUE_PAGE),
             APPS => matches!(
@@ -48,6 +55,7 @@ pub(super) fn permitted(page: i32, cmd: i32) -> bool {
                     | RESTART
                     | STARTUP
                     | DASHBOARD_SYNC
+                    | MODEL_FORCE
             ),
             REMOTE => matches!(cmd, SSH_CONNECT | RESUME_SETUP),
             PREPARE => matches!(cmd, PREP_INSTALL | RECHECK | EDIT_TARGET | QUICK_FIRST),
@@ -425,6 +433,8 @@ fn run(h: HWND, id: i32, dest: Screen) -> Result<()> {
                 | PC_STATUS
                 | PC_INSTALL
                 | PC_RESTORE
+                | PC_FORCE
+                | MODEL_FORCE
                 | PC_APPLY
                 | PC_LOGIN
                 | PC_UPDATE

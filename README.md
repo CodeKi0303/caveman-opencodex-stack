@@ -1,8 +1,10 @@
 # CaveCodex Hub
 
-**v2.0.0-alpha.14 프리릴리스 · 외부 기기 재연결**
+**v2.0.0-alpha.15 프리릴리스 · 기기별 모델 진단과 강제 동기화**
 
-Hub 업데이트 후 외부 기기가 보이지 않으면 기존 Pod의 Windows 연결을 선택하고 **기기 추가 → 설치 및 연결…**에서 같은 SSH 계정이나 WSL 배포판을 지정하세요. Alpha.13에서 서버를 다시 설치할 필요가 없습니다. [Alpha.14 적용 안내](docs/V2-RELEASE.md)
+**모델 및 동기화 → 내 기기별 반영 상태**에서 이 PC의 충돌 원인을 확인하세요. **강제 동기화…**는 선택한 기기의 설정을 백업한 뒤 Pod의 기본 모델과 Hub 관리 항목을 다시 적용합니다. [기기별 사용법](docs/CAVECODEX-HUB.ko.md#기기별-모델-동기화)
+
+Hub 업데이트 후 외부 기기가 보이지 않으면 기존 Pod의 Windows 연결을 선택하고 **기기 추가 → 설치 및 연결…**에서 같은 SSH 계정이나 WSL 배포판을 지정하세요. 기존 Pod는 다시 설치할 필요가 없습니다. [Alpha.15 적용 안내](docs/V2-RELEASE.md)
 
 기기 등록과 Codex CLI 설치 결과가 분리됩니다. CLI가 이미 있거나 설치되지 않은 환경에서도 연결 설정을 적용할 수 있습니다. 제어창의 스크롤 후 버튼 글자가 깨지는 문제도 수정했습니다.
 
@@ -11,7 +13,7 @@ Hub 업데이트 후 외부 기기가 보이지 않으면 기존 Pod의 Windows 
 OpenCodex, Caveman, Pod용 Codex CLI와 필요한 Bun을 자동으로 갱신합니다. 변경이 없으면 서버를 재시작하지 않습니다.
 [설치와 업데이트 방법](docs/POD-UPDATES.ko.md)
 
-Alpha.13 사용자는 전체 폴더를 복사한 뒤 복사본에 패치를 덮어쓰세요. 처음 설치하거나 다른 버전을 사용하는 경우 전체 ZIP을 새 폴더에 풉니다.
+Alpha.14 사용자는 제어창과 트레이 브리지를 종료하고 전체 폴더를 복사한 뒤 복사본에 패치를 덮어쓰세요. 처음 설치하거나 다른 버전을 사용하는 경우 전체 ZIP을 새 폴더에 풉니다.
 
 **조직의 공개 CA가 필요할 때** 기존 Pod의 **연결 검사 → 프록시 및 CA → CA 인증서 첨부…**에서 파일을 선택하세요. 임시 검사 후 해당 Pod에만 적용할 수 있습니다. [인증서 적용과 제거](docs/CAVECODEX-HUB.ko.md)
 
@@ -21,7 +23,7 @@ Alpha.13 사용자는 전체 폴더를 복사한 뒤 복사본에 패치를 덮�
 
 [빠른 연결과 기기별 Codex CLI 로그인·업데이트](docs/QUICK-SETUP.ko.md) · 전체 ZIP을 새 폴더에 풀고 **CaveCodex Hub.exe**를 연다. **SSH로 내 서버 준비 → 접속 확인 → 설치하고 이 PC 연결**을 선택한다. 서버가 있으면 **이 PC 연결**을 선택한다. Windows·WSL·Linux x64의 첫 Codex CLI 설치는 동봉한 0.177.4를 사용하며 Node.js나 npm이 필요 없다.
 
-[Windows 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.14/caveman-windows-x86_64.zip) · [Alpha.13용 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.14/caveman-windows-alpha13-patch.zip) · [릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.14) · [적용 범위](docs/V2-RELEASE.md#적용-범위)
+[Windows 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.15/caveman-windows-x86_64.zip) · [Alpha.14용 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.15/caveman-windows-alpha14-patch.zip) · [릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.15) · [적용 범위](docs/V2-RELEASE.md#적용-범위)
 
 [처음 설치, 개인 Pod 로그인, 공유 모델 연결과 동기화](docs/PERSONAL.md)
 

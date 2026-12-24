@@ -44,19 +44,78 @@ fn default_auto() -> bool {
     true
 }
 
-fn update(p: &Profile, pref: &Preference, refresh: bool, explicit: bool) -> Result<&'static str> {
-    let model = match &pref.model {
-        Value::Null => None,
-        Value::String(s) if pref.revision > 0 && caveman_transport::valid_model_slug(s) => {
-            Some(s.as_str())
+#[derive(Debug, Serialize)]
+pub struct SyncReport {
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    pub revision: u64,
+}
+impl SyncReport {
+    fn error(revision: u64, e: &anyhow::Error) -> Self {
+        let code = e
+            .downcast_ref::<SyncIssue>()
+            .map_or("sync", |issue| issue.0);
+        let state = match code {
+            "model"
+            | "profile"
+            | "profile_model"
+            | "model_provider"
+            | "profile_provider"
+            | "model_catalog_json"
+            | "profile_catalog"
+            | "openai_base_url"
+            | "compression"
+            | "profile_compression"
+            | "mcp_servers.caveman"
+            | "managed_field"
+            | "revision"
+            | "concurrent_edit"
+            | "active_changed" => "conflict",
+            "unavailable" => "unavailable",
+            _ => "error",
+        };
+        Self {
+            state,
+            reason: Some(code),
+            revision,
         }
-        _ => return Ok("unavailable"),
-    };
+    }
+    fn from_result(revision: u64, result: Result<&'static str>) -> Self {
+        match result {
+            Err(error) => Self::error(revision, &error),
+            Ok(state) => Self {
+                state,
+                reason: None,
+                revision,
+            },
+        }
+    }
+}
+
+fn selection(pref: &Preference) -> Result<Option<&str>> {
+    match &pref.model {
+        Value::Null => Ok(None),
+        Value::String(s) if pref.revision > 0 && caveman_transport::valid_model_slug(s) => {
+            Ok(Some(s))
+        }
+        _ => Err(SyncIssue("unavailable").into()),
+    }
+}
+
+fn update(
+    p: &Profile,
+    pref: &Preference,
+    refresh: bool,
+    explicit: bool,
+    force: bool,
+) -> Result<&'static str> {
+    let model = selection(pref)?;
     let Some(current) = settings::current_revision(p)? else {
         return Ok("waiting");
     };
-    if pref.revision < current {
-        return Ok("conflict");
+    if pref.revision < current && !force {
+        return Err(SyncIssue("revision").into());
     }
     if !(explicit || pref.automatic || pref.sync_now && current != pref.revision) {
         return if current == pref.revision && settings::set_model(p, pref.revision, model)? {
@@ -65,26 +124,40 @@ fn update(p: &Profile, pref: &Preference, refresh: bool, explicit: bool) -> Resu
             Ok("waiting")
         };
     }
-    if (refresh || current != pref.revision) && sync_catalog(p, model).is_err() {
-        return Ok("unavailable");
+    if refresh || current != pref.revision {
+        if let Err(e) = sync_catalog(p, model) {
+            if e.is::<SyncIssue>() {
+                return Err(e);
+            }
+            if e.is::<std::io::Error>() {
+                return Err(e.context(SyncIssue("catalog_write")));
+            }
+            return Err(e.context(SyncIssue("unavailable")));
+        }
     }
-    Ok(if settings::set_model(p, pref.revision, model)? {
-        "applied"
+    let applied = if force {
+        settings::force_model(p, pref.revision, model)?
     } else {
-        "waiting"
-    })
+        settings::set_model(p, pref.revision, model)?
+    };
+    Ok(if applied { "applied" } else { "waiting" })
 }
 
 /// Call from an ordinary thread, not a Tokio worker.
 pub fn poll_models(p: &Profile, refresh: bool) -> Result<&'static str> {
-    poll(p, refresh, false)
+    Ok(poll(p, refresh, false, false, None)?.state)
 }
-
 pub fn sync_now(p: &Profile) -> Result<&'static str> {
-    poll(p, true, true)
+    Ok(sync_detailed(p)?.state)
 }
-
-fn poll(p: &Profile, refresh: bool, explicit: bool) -> Result<&'static str> {
+pub fn sync_detailed(p: &Profile) -> Result<SyncReport> {
+    poll(p, true, true, false, None)
+}
+/// Force applies only to this client and never changes the user's group policy.
+pub fn force_sync(p: &Profile, expected: Option<(u64, Option<&str>)>) -> Result<SyncReport> {
+    poll(p, true, true, true, expected)
+}
+fn preference(p: &Profile) -> Result<(Preference, bool)> {
     let (value, current) = match fetch(p, "codex/sync", 4096) {
         Ok(v) => (v, true),
         Err(e)
@@ -96,8 +169,46 @@ fn poll(p: &Profile, refresh: bool, explicit: bool) -> Result<&'static str> {
         }
         Err(e) => return Err(e),
     };
-    let pref: Preference = serde_json::from_value(value)?;
-    let state = update(p, &pref, refresh, explicit).unwrap_or("conflict");
+    Ok((serde_json::from_value(value)?, current))
+}
+
+fn diagnose(p: &Profile, pref: &Preference) -> SyncReport {
+    let check = || -> Result<&'static str> {
+        let model = selection(pref)?;
+        Ok(if settings::check_model(p, pref.revision, model)? {
+            "applied"
+        } else {
+            "waiting"
+        })
+    };
+    SyncReport::from_result(pref.revision, check())
+}
+/// Read only: no sync, catalog replacement or status submission.
+pub fn check_sync(p: &Profile) -> Result<SyncReport> {
+    Ok(diagnose(p, &preference(p)?.0))
+}
+fn poll(
+    p: &Profile,
+    refresh: bool,
+    explicit: bool,
+    force: bool,
+    expected: Option<(u64, Option<&str>)>,
+) -> Result<SyncReport> {
+    let (pref, current) = preference(p)?;
+    if let Some((revision, model)) = expected {
+        ensure!(
+            pref.revision == revision && selection(&pref)? == model,
+            "Model preference changed"
+        );
+    }
+    let result = SyncReport::from_result(pref.revision, update(p, &pref, refresh, explicit, force));
+    // Alpha.14 and earlier gateways accept only four states. Keep details
+    // on the device and obtain them directly via the verified client.
+    let state = if result.state == "error" {
+        "conflict"
+    } else {
+        result.state
+    };
     let platform = if cfg!(windows) { "windows" } else { "linux" };
     let mut report = json!({"revision":pref.revision,"state":state,"platform":platform});
     if current && state == "applied" {
@@ -105,7 +216,7 @@ fn poll(p: &Profile, refresh: bool, explicit: bool) -> Result<&'static str> {
     }
     let reply = api(p, "codex/status", 4096, Some(report))?;
     ensure!(reply["received"] == true, "Status not accepted");
-    Ok(state)
+    Ok(result)
 }
 
 // The digest describes the behavior of the public model catalog, never a
@@ -159,6 +270,7 @@ pub fn model_group(p: &Profile) -> Result<Value> {
                 s.len()<=24 && s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'))}),
         );
     }
+    let pref: Preference = serde_json::from_value(group["preference"].clone())?;
     for d in group["devices"].as_array_mut().context("Invalid group")? {
         if d["state"] == "applied" && d["catalog"] != stamp {
             d["state"] = json!(if d["catalog"].is_null() {
@@ -166,6 +278,23 @@ pub fn model_group(p: &Profile) -> Result<Value> {
             } else {
                 "pending"
             });
+        }
+        if d["current"] == true {
+            let check = diagnose(p, &pref);
+            if let Some(reason) = check.reason {
+                d["state"] = json!(check.state);
+                d["reason"] = json!(reason);
+            } else if check.state == "waiting" {
+                d["state"] = json!("waiting");
+                d["reason"] = json!("waiting");
+            } else if d["state"] == "conflict"
+                || (d["state"] == "applied" && saved_fingerprint(p).as_ref().ok() != Some(&stamp))
+            {
+                // A prior report may predate an upgrade or a local change.
+                // Require a fresh report before claiming success.
+                d["state"] = json!("pending");
+                d["reason"] = json!("pending");
+            }
         }
         if let Some(obj) = d.as_object_mut() {
             obj.remove("catalog");
