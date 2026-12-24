@@ -185,7 +185,6 @@ pub(in crate::control) fn begin(h: HWND) -> Result<()> {
 }
 fn join(o: &Offer) -> Result<String> {
     let prior = recheck(o)?;
-    win_cli::prepare()?;
     let already_applied = client::is_applied()?;
     let codex_only = !already_applied || client::managed_codex_only()?;
     let mut random = Zeroizing::new([0u8; 32]);
@@ -246,7 +245,7 @@ fn join(o: &Offer) -> Result<String> {
         imported = true;
         Ok(p)
     };
-    let result = switch_prepared(codex_only, operation);
+    let result = switch(codex_only, operation);
     if let Err(e) = result {
         if !imported {
             let cmd =
@@ -288,11 +287,14 @@ fn join(o: &Offer) -> Result<String> {
     ensure!(linked.name == id, "{}", changed());
     let reply = receipt.context(changed())?;
     remember(&linked, &target, &reply)?;
-    Ok(t(
-        "이 PC를 Linux 기기와 같은 그룹에 연결했습니다. 기존 Windows 등록도 보관했습니다.",
-        "This PC now shares the Linux device’s group. The previous Windows profile is saved.",
-    )
-    .into())
+    Ok(format!(
+        "{}\r\n{}",
+        result?,
+        t(
+            "이 PC를 Linux 기기와 같은 그룹에 연결했습니다. 기존 Windows 등록도 보관했습니다.",
+            "This PC now shares the Linux device’s group. The previous Windows profile is saved.",
+        )
+    ))
 }
 
 #[cfg(test)]

@@ -633,7 +633,13 @@ fn home(f: &mut Flow<'_>) {
         } else {
             win_cli::current_version().unwrap_or_default()
         };
-        let version = if ver.is_empty() {
+        let version = if other && d["external_cli"] == true {
+            t(
+                "기존 CLI 유지 · 해당 CLI에서 로그인 확인",
+                "Existing CLI · sign in from that CLI",
+            )
+            .into()
+        } else if ver.is_empty() {
             t("설치 상태 확인 필요", "Check installation").into()
         } else {
             format!("{}   ·   {ver}", if other { name } else { "Windows" })
@@ -654,7 +660,11 @@ fn home(f: &mut Flow<'_>) {
         f.row(
             t("기기 Codex CLI", "Device Codex CLI"),
             &version,
-            vec![login],
+            if other && ver.is_empty() {
+                vec![]
+            } else {
+                vec![login]
+            },
         );
         if !other && p["mode"] == "server" && applied {
             f.row(
@@ -828,11 +838,7 @@ fn tools(f: &mut Flow<'_>) {
         );
     }
     f.buttons(vec![btn(
-        if remote {
-            t("CLI 업데이트…", "Update CLI…")
-        } else {
-            t("CLI 설치 및 업데이트…", "Install / update CLI…")
-        },
+        t("CLI 설치 및 업데이트…", "Install / update CLI…"),
         Tap::Open(update_id, Tools),
     )]);
     f.row(
@@ -1003,7 +1009,10 @@ fn new_pc(f: &mut Flow<'_>) {
     if f.fold(3, t("고급 설정", "Advanced settings")) {
         f.input(
             PC_VERSION,
-            t("Codex CLI 버전 · 선택", "Codex CLI version · optional"),
+            t(
+                "CLI가 없을 때 설치할 버전 · 선택",
+                "Version to install if missing · optional",
+            ),
         );
     }
     let input = f.field(PC_TARGET);

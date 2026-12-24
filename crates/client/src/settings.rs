@@ -345,12 +345,18 @@ fn command_exists(name: &str) -> bool {
     })
 }
 pub fn apply(p: &Profile) -> Result<()> {
-    install(p, false)
+    install(p, false, false)
 }
 pub fn apply_codex(p: &Profile) -> Result<()> {
-    install(p, true)
+    install(p, true, true)
 }
-fn install(p: &Profile, codex_only: bool) -> Result<()> {
+/// Hub device enrollment always configures Codex, including on a fresh PC.
+/// Keep detected Claude apps in the same transaction and recovery journal.
+#[cfg(windows)]
+pub fn apply_codex_and_detected_claude(p: &Profile) -> Result<()> {
+    install(p, false, true)
+}
+fn install(p: &Profile, codex_only: bool, require_codex: bool) -> Result<()> {
     let dir = root()?;
     let _guard = lock(&dir)?;
     ensure!(
@@ -406,7 +412,7 @@ fn install(p: &Profile, codex_only: bool) -> Result<()> {
     let prior = changes.len();
     let cat = dir.join(format!("catalog-{}.json", p.name));
     let codex_home = codex_dir()?;
-    if !has_codex && (codex_only || codex_home.is_dir() || command_exists("codex")) {
+    if !has_codex && (require_codex || codex_home.is_dir() || command_exists("codex")) {
         changes.push(codex(p, codex_home.join("config.toml"), &cat)?);
     }
     if !codex_only && !has_claude {

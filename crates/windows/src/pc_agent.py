@@ -288,16 +288,15 @@ def ensure_path(state):
                 else:atomic(p,data,mode)
             raise Problem("shell_path")
 
-def receive_bundle(a,tmp):
-    # Only the controller transmits this stream, after the TLS identity and
-    # user have been checked. No downloaded installer or npm script is run.
-    if "cli_size" not in a:
-        return sys.stdin.buffer.read(40*LIMIT+1),None
-    n=a["bundle_size"]
-    need(type(n)==int and 0<n<40*LIMIT and a["version"] in ("",PACKAGED_CLI),"payload")
-    archive=sys.stdin.buffer.read(n)
-    need(len(archive)==n and hashlib.sha256(archive).hexdigest()==a["bundle_sha"],"payload")
-    return archive,receive_native(a["cli_size"],tmp)
+def external_codex():
+    # Inspect without running an unknown executable. Noninteractive SSH/WSL
+    # shells often omit ~/.local, npm and nvm directories from PATH.
+    if LINK.is_symlink() or LINK.exists():
+        return not LINK.is_symlink() or os.readlink(LINK)!=str(CLI)
+    folders=[Path(d) for d in os.environ.get("PATH","").split(os.pathsep) if Path(d).is_absolute()]
+    folders.extend([Path("/usr/local/bin"),Path("/usr/bin"),HOME/".npm-global/bin",HOME/".bun/bin"])
+    folders.extend((HOME/".nvm/versions/node").glob("*/bin"))
+    return any(d not in (BINDIR,ROOT/"commands") and (d/"codex").is_file() for d in folders)
 
 def receive_native(size,tmp):
     need(type(size)==int and 0<size<=420*LIMIT,"payload")
@@ -314,6 +313,10 @@ def receive_native(size,tmp):
     return native
 
 def update_codex(a,state):
+    # An automatic install is a separate request after verified enrollment.
+    # Recheck under the device lock in case a user installed Codex meanwhile.
+    if a.get("auto_install"):
+        need(state.get("device") and not state.get("version") and not external_codex(),"cli_conflict")
     if "cli_size" not in a:
         install_codex(state,a["version"])
         return
@@ -337,11 +340,7 @@ def install_codex(state,wanted,local=None,connecting=False):
     private_dir(ROOT/"versions")
     entry="package/vendor/x86_64-unknown-linux-musl/"
     if LINK.exists() or LINK.is_symlink():
-        need(LINK.is_symlink(),"cli_conflict")
-        if os.readlink(LINK)!=str(CLI):
-            need("previous_link" not in state and LINK.is_file() and
-                 str(LINK.resolve()).endswith("/@openai/codex/bin/codex.js") and LINK.lstat().st_uid==UID,"cli_conflict")
-            state["previous_link"]=os.readlink(LINK)
+        need(LINK.is_symlink() and os.readlink(LINK)==str(CLI),"cli_conflict")
     if connecting and not wanted and state.get("version") and CLI.is_symlink() and CLI.is_file():
         verified_cli(state["version"])
         need(cli_version(CLI)==state["version"],"version")
@@ -494,14 +493,12 @@ def validate_codex(state):
          and data.get("model_provider")=="openai"
          and data.get("model_catalog_json")==str(STORE/("catalog-"+state["device"]+".json"))
          and data.get("mcp_servers",{}).get("caveman",{}).get("enabled")==True,"config")
-    # Read-only startup path. Never launch an inference or perform an account login.
-    proc(str(CLI),"features","list",timeout=30,code="cli_probe")
 
 def verify(state):
     need(bridge_alive(state),"bridge")
     try:
         info=endpoint("127.0.0.1",state["local"],"/v1/stack-info")
-        models=endpoint("127.0.0.1",state["local"],"/v1/models?client_version="+state["version"])
+        models=endpoint("127.0.0.1",state["local"],"/v1/models?client_version="+(state.get("version") or PACKAGED_CLI))
     except Exception:raise Problem("probe")
     need(info.get("service")=="caveman-lan-gateway" and info.get("clientAuthMode")==state["auth"]
          and not info.get("maintenance") and len(models.get("models",models.get("data",[])))>0,"probe")
@@ -605,25 +602,24 @@ def install_client(a,state):
     need(shutil.which("systemctl",path=ENV["PATH"]) and Path(ENV["XDG_RUNTIME_DIR"]+"/bus").is_socket(),"systemd")
     system("is-active","default.target")
     private_dir(SERVICE.parent)
-    private_dir(BINDIR)
-    private_dir(STORE)
     need((not SERVICE.exists() and not SERVICE.is_symlink()) or service_owned(),"unit_conflict")
     need(not (HOME/".config/caveman-client/managed.json").exists(),"other_profile")
     need(not CONF.is_symlink() and not CFG.is_symlink(),"unsafe")
     if not CONF.exists():private_dir(CONF)
     origin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(a["cert"])).hexdigest()
     need(origin==a["fingerprint"],"identity")
-    with tempfile.TemporaryDirectory(dir=ROOT,prefix=".transfer-") as tmp:
-        archive,native=receive_bundle(a,Path(tmp))
-        configure_client(a,state,origin,archive,native)
+    need("cli_size" not in a,"payload")
+    configure_client(a,state,origin,sys.stdin.buffer.read(40*LIMIT+1))
 
-def configure_client(a,state,origin,archive,native):
+def configure_client(a,state,origin,archive):
     need(len(archive)<40*LIMIT and hashlib.sha256(archive).hexdigest()==a["bundle_sha"],"payload")
     with tarfile.open(fileobj=io.BytesIO(archive),mode="r:gz") as bundle:
         member=bundle.getmember("bin/caveman-client")
         need(member.isfile() and member.size<35*LIMIT,"payload")
         exe=bundle.extractfile(member).read()
         need(hashlib.sha256(exe).hexdigest()==a["client_sha"],"payload")
+    private_dir(BINDIR)
+    private_dir(STORE)
     if CLIENT.exists():
         need(file_id(CLIENT)==state.get("client_sha"),"modified_client")
     changed=file_id(CLIENT)!=a["client_sha"]
@@ -637,7 +633,6 @@ def configure_client(a,state,origin,archive,native):
         "fingerprint":origin,"client_sha":a["client_sha"]})
     if "local" not in state:state["local"]=local_port()
     save(state)
-    install_codex(state,a["version"],native,connecting=True)
     if not service_owned():atomic(SERVICE,service_text())
     system("daemon-reload")
     check_unit()
@@ -650,7 +645,7 @@ def configure_client(a,state,origin,archive,native):
     if state.get("device"):on(state)
 
 def enroll(a,state):
-    need(not state.get("device") and state["local"]==a["local"] and state.get("version")
+    need(not state.get("device") and state["local"]==a["local"]
         and state["fingerprint"]==hashlib.sha256(ssl.PEM_cert_to_DER_cert(a["cert"])).hexdigest(),"identity")
     need(file_id(CLIENT)==state["client_sha"],"modified_client")
     device=name(a["device"])
@@ -817,16 +812,28 @@ def device_login(state):
     need(login_status() is True,"unconfirmed")
     return {"cli_signed":True}
 
-def summary(state):
-    configured=bool(state.get("device"))
-    version=state.get("version","")
-    if version:
+def cli_status(state):
+    # Settings are independently validated by verify(). Never run a third-party
+    # CLI, or one whose receipt, digest or links are no longer valid.
+    try:
+        version=state.get("version")
+        if not version:
+            return {"cli_state":"external" if external_codex() else "missing"}
         verified_cli(version)
         need(LINK.is_symlink() and os.readlink(LINK)==str(CLI) and cli_version(CLI)==version,"cli_conflict")
-    result={"configured":configured,"local":state.get("local",0),"version":version,"models":0,"applied":False,
+        info={"cli_state":"managed","version":version}
+        if state.get("device"):
+            proc(str(CLI),"features","list",timeout=30,code="cli_probe")
+            info["cli_signed"]=login_status()
+        return info
+    except (Problem,OSError,ValueError,subprocess.TimeoutExpired):
+        return {"cli_state":"unavailable"}
+
+def summary(state):
+    configured=bool(state.get("device"))
+    result={"configured":configured,"local":state.get("local",0),"version":"","models":0,"applied":False,
             "running":False,"restored":False,"verified":False,"account":ACCOUNT.pw_name}
     if configured:
-        if version:result["cli_signed"]=login_status()
         need(file_id(CLIENT)==state["client_sha"],"modified_client")
         data=check_connection(state)
         applied=bool(data["applied"])
@@ -842,6 +849,7 @@ def summary(state):
             verify(state)
             need(endpoint("127.0.0.1",state["local"],"/healthz").get("compression")==data["compression"],"bridge")
             result["verified"]=True
+        result.update(cli_status(state))
     return result
 
 def dispatch():
@@ -878,7 +886,12 @@ def dispatch():
         state=read_json(MARK)
         need(state.get("kind")=="caveman.control.1" and state.get("uid")==UID,"conflict")
     else:
-        need(not list(ROOT.iterdir()),"conflict")
+        # Alpha.12 could stop before writing the receipt. Reuse only its
+        # empty private directories and keep rejecting unknown contents.
+        for path in ROOT.iterdir():
+            need(path in (BINDIR,STORE),"conflict")
+            private_dir(path)
+            need(not any(path.iterdir()),"conflict")
         state={"kind":"caveman.control.1","uid":UID}
     verify_owner(a,state)
     if op=="cli-login":return device_login(state)

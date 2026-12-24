@@ -4,6 +4,7 @@ on:
     branches: ['release/publish-v2.0.0-alpha.13']
 permissions:
   contents: read
+  actions: read
 jobs:
   windows:
     runs-on: windows-2025
@@ -48,72 +49,24 @@ jobs:
           cargo test --locked --release -p caveman-windows --lib -- control::tests::native_control_room --ignored --exact --test-threads=1 --nocapture
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((Test-Path "$sandbox\client\active") -or (Test-Path "$sandbox\codex\auth.json")) { throw 'Unexpected profile writes' }
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      CARGO_TERM_COLOR: never
-      CARGO_PROFILE_RELEASE_LTO: 'false'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Verify code and package inputs
-        run: |
-          set -euo pipefail
-          cargo fmt --all --check
-          bash -n crates/windows/src/bootstrap.sh
-          node --test tests/v2/*test.cjs
-          python3 tests/v2/pc_device_login.py
-          if [[ -f tests/v2/pc_enrollment.py ]]; then python3 tests/v2/pc_enrollment.py; fi
-          rustup target add x86_64-unknown-linux-musl
-          sudo apt-get update -qq && sudo apt-get install -y musl-tools
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            target
-          key: hub13-linux-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
-          restore-keys: hub13-linux-${{ hashFiles('Cargo.lock') }}-
-      - name: Build standalone Linux management tool and pin its checksums
-        run: |
-          set -euo pipefail
-          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=. --remap-path-prefix=$HOME=/builder"
-          cargo build --release --locked --target x86_64-unknown-linux-musl -p cavectl
-          ctl=target/x86_64-unknown-linux-musl/release/cavectl
-          "$ctl" --version | grep -F '2.0.0-alpha.13'
-          curl -fsSL --retry 3 -o base.tar.gz "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.0.0-alpha.12/caveman-linux-x86_64.tar.gz"
-          mkdir -p hub-tools
-          python3 scripts/v2/package-hub-linux.py --base base.tar.gz --control "$ctl" --output hub-tools/caveman-linux-x86_64.tar.gz --pin
-          cp crates/windows/src/bootstrap.rs hub-tools/
-          sha256sum hub-tools/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: hub-tools
-          path: hub-tools/
-          retention-days: 2
-          compression-level: 0
-      - name: Test Linux installation, upgrades, recovery and port claims
+          path: hub-tools
+          run-id: 51503992559
+          github-token: ${{ github.token }}
+      - name: Build Windows with the tested Linux release
+        shell: pwsh
         run: |
-          cargo test --locked -p cavectl
-          cargo clippy --locked -p cavectl --all-targets -- -D warnings
-  pod:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
+          if ((Get-FileHash crates/windows/src/bootstrap.rs).Hash -ne (Get-FileHash hub-tools/bootstrap.rs).Hash) { throw 'pins differ' }
+          cargo build --locked --release -p caveman-windows --bins
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          mkdir patch
+          python scripts/v2/package-hub.py --pod-patch --bin target/release --linux hub-tools/caveman-linux-x86_64.tar.gz --output patch
+      - uses: actions/upload-artifact@v4
         with:
-          persist-credentials: false
-      - name: Use the published Pod image in disposable test networks
-        run: |
-          set -euo pipefail
-          if ! command -v podman || ! command -v slirp4netns; then
-            sudo apt-get update -qq && sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
-          fi
-          curl -fsSL --retry 3 -o server.oci.tar "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.0.0-alpha.12/server.oci.tar"
-          echo 'd62d7c2d19fa24d49c522dc3e2216bd0433756337d34ca75c991fd70ebe70d92  server.oci.tar' | sha256sum -c -
-          podman load -i server.oci.tar
-          podman tag b4cdc90f88ad830d8e284871e6e5aa506e6756c141a5f64ff433a83e8ed4b4fb localhost/caveman-stack:test-alpha13
-          python3 tests/v2/shared_model_smoke.py --image localhost/caveman-stack:test-alpha13
+          name: windows-patch
+          path: patch/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2

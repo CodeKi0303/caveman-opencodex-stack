@@ -613,18 +613,9 @@ fn provision(
     q["cert"] = json!(p.ca_pem);
     q["bundle_sha"] = json!(archive_sha);
     q["client_sha"] = json!(client_sha);
-    let local_package = if q["version"] == "" || q["version"] == win_cli::native_cli::VERSION {
-        win_cli::native_cli::bundled_linux()?
-    } else {
-        None
-    };
-    if let Some(package) = &local_package {
-        q["bundle_size"] = json!(archive.len());
-        q["cli_size"] = json!(package.metadata()?.len());
-    }
-    let prep = target.transfer(AGENT, &q, Some(&archive), local_package)?;
-    q.as_object_mut().unwrap().remove("bundle_size");
-    q.as_object_mut().unwrap().remove("cli_size");
+    // Enrollment and settings use the verified client only. Never require a
+    // native CLI archive, npm access or a writable shell profile to register.
+    let prep = target.call(&q, Some(&archive))?;
     if prep["configured"] == true {
         return Ok(prep);
     }
@@ -690,6 +681,18 @@ fn provision(
     result
 }
 
+fn update_cli(target: &Target, mut request: Value) -> Result<Value> {
+    request["op"] = json!("update");
+    if request["version"] == win_cli::native_cli::VERSION
+        && let Some(pkg) = win_cli::native_cli::bundled_linux()?
+    {
+        request["cli_size"] = json!(pkg.metadata()?.len());
+        target.transfer(AGENT, &request, None, Some(pkg))
+    } else {
+        target.call(&request, None)
+    }
+}
+
 type DeviceReports = std::collections::BTreeMap<String, Value>;
 static REPORTS: Mutex<Option<([u8; 32], DeviceReports)>> = Mutex::new(None);
 pub(super) fn reports(p: &client::Profile) -> DeviceReports {
@@ -747,12 +750,8 @@ fn perform(
     }
     let mut reply = if task == Task::Install {
         provision(target, &p, &scope, q)?
-    } else if task == Task::Update
-        && q["version"] == win_cli::native_cli::VERSION
-        && let Some(pkg) = win_cli::native_cli::bundled_linux()?
-    {
-        q["cli_size"] = json!(pkg.metadata()?.len());
-        target.transfer(AGENT, &q, None, Some(pkg))?
+    } else if task == Task::Update {
+        update_cli(target, q)?
     } else if task == Task::Login {
         oauth::remote_login(window, || target.login_child(&q))?;
         q["op"] = json!("status");
@@ -763,6 +762,31 @@ fn perform(
         target.call(&q, None)?
     };
     let mut summary = render(target, task, &reply)?;
+    if task == Task::Install && reply["cli_state"] == "missing" {
+        let install = (|| -> Result<(Value, String)> {
+            // A freshly issued device is absent from the original allowlist.
+            let current = client::remote_pc::scope(&p)?;
+            ensure!(
+                current.can_enroll && current.scope == scope.scope,
+                "{}",
+                reason("wrong_user")
+            );
+            let mut request = context_for(&p, &current)?;
+            request["auto_install"] = json!(true);
+            request["version"] = json!(if requested.is_empty() {
+                win_cli::native_cli::VERSION
+            } else {
+                requested
+            });
+            let updated = update_cli(target, request)?;
+            let note = render(target, task, &updated)?;
+            Ok((updated, note))
+        })();
+        match install {
+            Ok(updated) => (reply, summary) = updated,
+            Err(error) => summary.push_str(&format!("\r\nCodex CLI · {error}")),
+        }
+    }
     if task == Task::Install && p.mode == "forward" && reply["cli_signed"] == false {
         let login = (|| -> Result<()> {
             let current = client::remote_pc::scope(&p)?;
@@ -814,7 +838,15 @@ fn remember(p: &client::Profile, target: &Target, reply: &Value) -> Result<()> {
             }
             state.insert(
                 "version".to_owned(),
-                json!(reply["version"].as_str().filter(|s| version_ok(s))),
+                json!(
+                    reply["version"]
+                        .as_str()
+                        .filter(|s| !s.is_empty() && version_ok(s))
+                ),
+            );
+            state.insert(
+                "external_cli".to_owned(),
+                json!(reply["cli_state"] == "external"),
             );
             cached.insert(address, Value::Object(state));
         } else {
@@ -875,6 +907,11 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
         .context("Invalid login")?;
     let header = format!("{}  ·  {account}", target.title());
     if reply["configured"] != true {
+        ensure!(
+            !matches!(action, Task::Install | Task::On),
+            "{}",
+            reason("not_linked")
+        );
         return Ok(format!(
             "{header}\r\n{}",
             t(
@@ -884,6 +921,9 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
         ));
     }
     let n = reply["models"].as_u64().context("Missing catalog count")?;
+    if action == Task::Update {
+        ensure!(!v.is_empty(), "{}", reason("cli_probe"));
+    }
     let _port = reply["local"]
         .as_u64()
         .filter(|n| (19000..20000).contains(n))
@@ -933,7 +973,7 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
     let action = match action {
         Task::Login => t("기기 Codex CLI 로그인 확인", "Device Codex CLI signed in"),
         Task::Probe => t("Codex 응답 정상 · openai", "Codex verified · openai"),
-        Task::Install => t("설치 및 연결 완료", "Installed and connected"),
+        Task::Install => t("기기 등록 및 설정 완료", "Device registered and configured"),
         Task::Status => t("상태 확인", "Status"),
         Task::Sync => t("카탈로그 동기화 완료", "Catalog synced"),
         Task::Update => t("Codex 버전 적용 완료", "Codex version verified"),
@@ -941,8 +981,21 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
         Task::Off => t("Codex 연결 해제", "Codex disconnected"),
         Task::Compress | Task::Direct => t("요청 압축 설정 완료", "Compression verified"),
     };
+    let cli = if !v.is_empty() {
+        v
+    } else if reply["cli_state"] == "external" {
+        t(
+            "기존 CLI 유지 · 해당 CLI에서 로그인 확인",
+            "Existing CLI kept · sign in from that CLI",
+        )
+    } else {
+        t(
+            "CLI 확인 필요 · 기기 설정에서 설치 가능",
+            "CLI unavailable · install from Device settings",
+        )
+    };
     Ok(format!(
-        "{header}    ·    {action}\r\nCaveman {state}    ·    Codex {v}    ·    {n} {}    ·    {mode}",
+        "{header}    ·    {action}\r\nCaveman {state}    ·    Codex {cli}    ·    {n} {}    ·    {mode}",
         t("개 모델", "models")
     ))
 }
@@ -984,8 +1037,8 @@ fn run_form(h: HWND, id: i32, approve: impl FnOnce(&str) -> bool) -> Result<()> 
     let title = target.title();
     let ver = if version.is_empty() && task == Task::Install {
         t(
-            "기존 관리 버전 또는 동봉 버전",
-            "Existing managed or bundled version",
+            "기존 CLI 유지 · 없으면 동봉 버전 설치 시도",
+            "Keep existing CLI · try bundled version if missing",
         )
     } else if version.is_empty() {
         t("최신 안정 버전", "Latest stable")
@@ -1012,22 +1065,22 @@ fn run_form(h: HWND, id: i32, approve: impl FnOnce(&str) -> bool) -> Result<()> 
                 format!(
                     "{}\n\n{}   ·   {}\nCodex    {ver}\n{}\n\n{auth}",
                     t(
-                        "Codex와 Caveman을 설치하고 이 PC만 연결할까요?",
-                        "Install Codex and Caveman on this PC?"
+                        "이 PC를 등록하고 Codex 연결을 설정할까요?",
+                        "Register this PC and configure Codex?"
                     ),
                     s.name,
                     s.url,
                     t(
-                        "내 기기에 등록하거나 연결 도구를 갱신합니다. 대상의 Codex 설정·전용 브리지와 필요한 경우 Bash 경로를 변경합니다. 갱신된 브리지는 다시 시작합니다.",
-                        "Enroll or update this device, reconnect its Codex, and restart an updated user bridge. Adjust Bash PATH if needed."
+                        "Codex 설정과 전용 브리지를 적용합니다. CLI가 없으면 설치를 시도하고 필요한 경우 Bash 경로를 추가합니다. CLI 설치 실패 시에도 연결은 유지됩니다.",
+                        "Apply Codex settings and the user bridge. If the CLI is missing, try installing it and adjusting Bash PATH as needed. The connection survives a CLI installation failure."
                     )
                 )
             }
             Task::Update => format!(
                 "{}   {ver}",
                 t(
-                    "이 PC의 관리형 Codex 버전을 적용할까요?",
-                    "Update this managed Codex CLI?"
+                    "이 PC의 관리형 Codex CLI를 설치하거나 업데이트할까요?",
+                    "Install or update this managed Codex CLI?"
                 )
             ),
             Task::On => t(
@@ -1073,6 +1126,26 @@ fn run_form(h: HWND, id: i32, approve: impl FnOnce(&str) -> bool) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enrollment_requires_verified_settings_but_not_a_cli() {
+        for target in [Target::Ssh("myhost".into()), Target::Wsl("Ubuntu".into())] {
+            let mut reply = json!({
+                "configured":true, "account":"member", "version":"", "local":19500,
+                "models":2, "verified":true, "running":true, "applied":true,
+                "compression":true, "cli_state":"external"
+            });
+            let existing = render(&target, Task::Install, &reply).unwrap();
+            reply["cli_state"] = json!("missing");
+            let fresh = render(&target, Task::Install, &reply).unwrap();
+            assert_ne!(existing, fresh);
+            assert!(render(&target, Task::Update, &reply).is_err());
+            for key in ["configured", "applied", "running", "verified"] {
+                reply[key] = json!(false);
+                assert!(render(&target, Task::Install, &reply).is_err());
+                reply[key] = json!(true);
+            }
+        }
+    }
     #[test]
     fn linux_targets_remain_independent() {
         assert!(matches!(
