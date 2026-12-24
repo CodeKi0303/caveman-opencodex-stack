@@ -1,0 +1,68 @@
+name: Publish CaveCodex Hub Alpha.12
+on:
+  push:
+    branches:
+      - release/publish-v2.0.0-alpha.12
+
+permissions:
+  contents: write
+
+concurrency: caveman-v2-publish
+
+jobs:
+  publish:
+    if: github.repository == 'CodeKi0303/caveman-opencodex-stack' && github.ref == 'refs/heads/release/publish-v2.0.0-alpha.12'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TAG: v2.0.0-alpha.12
+      SOURCE: 27ac7cde6e3dbe7f9f6bd2317100be599b1f8abd
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the release commit, patch and official Alpha.11 base
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          git show "$SOURCE:release/$TAG/SHA256SUMS" > SHA256SUMS
+          git show "$SOURCE:docs/V2-RELEASE.md" > notes.md
+          cat release/staging/patch-* > caveman-windows-alpha11-patch.zip
+          grep '  caveman-windows-alpha11-patch.zip$' SHA256SUMS | sha256sum -c -
+          curl -fLsS --retry 3 -o alpha11.zip "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.0.0-alpha.11/caveman-windows-x86_64.zip"
+          echo '459d470add561721aa32069c77ab0bf107a0a06f346cd50d81118892a32734dc  alpha11.zip' | sha256sum -c -
+      - name: Reassemble the full archive and verify every asset
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          from zipfile import ZipFile, ZipInfo
+
+          with ZipFile("alpha11.zip") as base, ZipFile("caveman-windows-alpha11-patch.zip") as patch:
+              with ZipFile("caveman-windows-x86_64.zip", "x") as full:
+                  for name in sorted(set(base.namelist()) | set(patch.namelist())):
+                      info = ZipInfo(name)
+                      info.create_system = 0
+                      info.external_attr = 0x20
+                      source = patch if name in patch.namelist() else base
+                      with source.open(name) as src, full.open(info, "w") as dst:
+                          shutil.copyfileobj(src, dst, 1024**2)
+              for z, name in [(base, "server.oci.tar"), (patch, "caveman-linux-x86_64.tar.gz")]:
+                  with z.open(name) as src, Path(name).open("xb") as dst:
+                      shutil.copyfileobj(src, dst, 1024**2)
+          PY
+          sha256sum -c SHA256SUMS
+          unzip -tq caveman-windows-x86_64.zip
+      - name: Publish the prebuilt prerelease from the verified source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -z "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SOURCE" \
+            --prerelease --latest=false --notes-file notes.md \
+            --title "CaveCodex Hub $TAG · Pod 구성 요소 온라인 업데이트" \
+            caveman-windows-x86_64.zip caveman-windows-alpha11-patch.zip \
+            caveman-linux-x86_64.tar.gz server.oci.tar SHA256SUMS
