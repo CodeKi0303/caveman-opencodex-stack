@@ -1196,8 +1196,8 @@ impl Form {
             142,
             FULL,
             t(
-                "동봉 버전 · OpenCodex 2.100.22 / Caveman 5.1.0 / Codex CLI 0.177.3",
-                "Bundle · OpenCodex 2.100.22 / Caveman 5.1.0 / Codex CLI 0.177.3",
+                "npm 최신 안정 버전 · OpenCodex / Caveman / Codex CLI / Bun",
+                "Latest stable npm versions · OpenCodex / Caveman / Codex CLI / Bun",
             ),
         );
         self.edit(
@@ -1206,11 +1206,11 @@ impl Form {
             174,
             320,
             t(
-                "기본값 · ZIP에 포함된 이미지",
-                "Default · image from this ZIP",
+                "비우면 npm 최신 안정 버전",
+                "Blank for latest stable npm releases",
             ),
         );
-        self.button(216, 568, 171, 154, t("업데이트", "Update image"));
+        self.button(216, 568, 171, 154, t("업데이트", "Update Pod"));
         self.button(217, 734, 171, 146, t("이전 이미지", "Previous image"));
         self.button(
             RESTORE_SNAPSHOT,

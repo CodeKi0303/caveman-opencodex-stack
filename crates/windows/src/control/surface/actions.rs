@@ -100,6 +100,7 @@ pub(super) fn permitted(page: i32, cmd: i32) -> bool {
             POD_HUB => matches!(
                 cmd,
                 SHOW_COMPONENTS
+                    | HUB_CHECK
                     | HUB_LOGIN
                     | HUB_MAIN_LOGIN
                     | HUB_DEVICE

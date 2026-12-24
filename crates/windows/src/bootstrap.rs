@@ -6,8 +6,8 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const ARCHIVE: &str = "caveman-linux-x86_64.tar.gz";
 // Pin the Linux release that ships next to ControlRoom.exe.
-const SHA256: &str = "47e5cd829e3a4df60a23cb65000360e8820027274026351ccdb45395901a3f24";
-const CAVECTL_SHA256: &str = "de3565efd20e06bc5148b66c6cfe90c3b9a15a7a52d6884ac121251225925b84";
+const SHA256: &str = "d65ffe6d6e7cad7ca1960643ffc17fbd821667b1b1cc6fd52b2c74f479c12718";
+const CAVECTL_SHA256: &str = "1c7b2232851780ef0579a5f77b2033417ff4fa97c23240c9228aa7aa2750aa63";
 const ISSUER_SHA256: &str = "f75ffbd56d9b9fdfd0ce70c1cc2f230bb8607c377c191c2ce761ad805cfffccc";
 const SCRIPT: &str = include_str!("bootstrap.sh");
 
@@ -265,7 +265,10 @@ fn maintenance_command(
         !owner.is_empty() && admin::owner(owner),
         "Invalid SSH account"
     );
-    let reviewed = if matches!(action, admin::Action::Update | admin::Action::Rollback) {
+    let reviewed = if matches!(
+        action,
+        admin::Action::CheckUpdates | admin::Action::Update | admin::Action::Rollback
+    ) {
         let (base, pin) = command
             .rsplit_once(" --fingerprint ")
             .context("Missing Pod fingerprint")?;
@@ -285,6 +288,16 @@ fn maintenance_command(
     };
     let words = core.split_ascii_whitespace().collect::<Vec<_>>();
     let value = match words.as_slice() {
+        ["cavectl", "update", pod, "--check"]
+            if action == admin::Action::CheckUpdates && *pod == expected =>
+        {
+            ""
+        }
+        ["cavectl", "update", pod, "--latest"]
+            if action == admin::Action::Update && *pod == expected =>
+        {
+            ""
+        }
         ["cavectl", "update", pod, "--image", image]
             if action == admin::Action::Update && *pod == expected =>
         {
@@ -572,7 +585,12 @@ mod tests {
         ] {
             assert!(maintenance_command("owner", &bad, Delete, "demo").is_err());
         }
-        for (action, value) in [(Rollback, ""), (Update, "localhost/sample:v2")] {
+        for (action, value) in [
+            (Rollback, ""),
+            (Update, "localhost/sample:v2"),
+            (Update, ""),
+            (CheckUpdates, ""),
+        ] {
             let existing = admin::command(action, "demo", "", value, false).unwrap();
             assert!(maintenance_command("owner", &existing, action, "demo").is_err());
             assert!(
@@ -587,6 +605,8 @@ mod tests {
             for suffix in [
                 " --force",
                 " --remove-image",
+                " --latest",
+                " --check",
                 " --image-only --image-only",
                 ";exit",
             ] {
@@ -610,6 +630,10 @@ mod tests {
                 .is_ok(),
                 action == Rollback
             );
+        }
+        for (action, flag) in [(CheckUpdates, "--latest"), (Update, "--check")] {
+            let mismatched = format!("cavectl update demo {flag} --fingerprint {id}");
+            assert!(maintenance_command("owner", &mismatched, action, "demo").is_err());
         }
         Ok(())
     }

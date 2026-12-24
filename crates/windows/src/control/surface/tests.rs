@@ -466,6 +466,13 @@ pub(in crate::control) fn integration(h: HWND) -> Result<()> {
         "opencodex":"2.100.22","caveman":"5.1.0","codex":"0.177.3","poolReady":1,"poolTotal":2}),
     );
     push(h, true);
+    assert!(
+        current()
+            .buttons
+            .iter()
+            .any(|b| b.tap == Tap::Open(HUB_CHECK, Versions) && b.enabled)
+    );
+    assert!(!actions::permitted(MAINTENANCE, HUB_CHECK));
     press(Tap::View(Login));
     preview("login")?;
     assert!(

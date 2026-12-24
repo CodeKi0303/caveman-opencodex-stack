@@ -993,11 +993,11 @@ fn administer(h: HWND, action: Action, full_restore: bool) -> Result<()> {
     } else {
         setup::name(h)
     };
-    let bundled = (action == Install && text(h, INSTALL_IMAGE).trim().is_empty())
-        || (action == Update && text(h, IMAGE).trim().is_empty());
+    let bundled = action == Install && text(h, INSTALL_IMAGE).trim().is_empty();
     let value = match action {
-        Install | Update if bundled => crate::image::TAG.into(),
+        Install if bundled => crate::image::TAG.into(),
         Install => text(h, INSTALL_IMAGE),
+        Update => text(h, IMAGE).trim().to_owned(),
         HostUpdate => text(h, VERSION),
         Revoke => text(h, DEVICE),
         _ => text(h, IMAGE),
@@ -1007,7 +1007,9 @@ fn administer(h: HWND, action: Action, full_restore: bool) -> Result<()> {
             "Pod 이름, 사설 IP, 이미지:태그, 장치 ID 또는 CLI 버전(x.y.z)을 확인하세요.",
             "Check Pod name, private IP, image:tag, device ID or CLI version (x.y.z).",
         ))?;
-    let update_controller = matches!(action, Install | Start) && setup::legacy_control();
+    let latest = action == Update && value.is_empty();
+    let update_controller =
+        (matches!(action, Install | Start) || latest) && setup::legacy_control();
     let deployment = if matches!(action, Update | Rollback) {
         let selected = setup::current(h)
             .filter(|p| {
@@ -1075,6 +1077,10 @@ fn administer(h: HWND, action: Action, full_restore: bool) -> Result<()> {
                 "현재 계정과 로컬 모델 설정을 유지하며 이전 이미지로 전환할까요? 연결 설정을 확인할 수 없으면 지금 이미지와 상태를 자동 복구합니다. 잠시 접속이 중단됩니다.",
                 "Switch to the previous image while keeping current accounts and model connections? If verification fails, the current image and data will be recovered. Expect a brief interruption.",
             ),
+            Update if latest => t(
+                "서버에서 npm 최신 안정 버전을 다시 확인합니다. 변경이 있으면 새 이미지를 빌드하고, 요청이 끝난 뒤 백업하고 이 Pod만 재시작합니다. 기존 계정과 모델 연결을 확인할 수 없으면 이전 상태로 복구합니다.",
+                "Check npm again for stable releases. If needed, build an image, wait for requests, back up and restart only this Pod. Restore the previous state if account or model connection checks fail.",
+            ),
             Update => t(
                 "요청이 끝나면 백업 후 이 Pod만 재시작합니다. 계정과 로컬 모델 설정을 유지하고, 연결 설정을 확인할 수 없으면 이전 상태로 복구합니다. 새 이미지에서 이 Pod의 데이터와 인증 정보를 사용할 수 있으니 신뢰하는 이미지만 선택하세요.",
                 "Wait for current requests, back up and restart this Pod. Restore the previous state if connection checks fail. Only use a trusted image because it has access to this Pod's data and credentials.",
@@ -1096,7 +1102,18 @@ fn administer(h: HWND, action: Action, full_restore: bool) -> Result<()> {
                 "This will change the Pod on the selected server.",
             ),
         };
-        if !confirm(h, &format!("{host}   {owner}\n{command}\n\n{explanation}")) {
+        let upgrade = if latest && update_controller {
+            t(
+                "\n이 SSH 계정의 설치 기록을 검증한 후 cavectl도 갱신합니다.",
+                "\nThis also updates cavectl after verifying this SSH account's installation receipt.",
+            )
+        } else {
+            ""
+        };
+        if !confirm(
+            h,
+            &format!("{host}   {owner}\n{command}\n\n{explanation}{upgrade}"),
+        ) {
             return Ok(());
         }
     }
@@ -1104,6 +1121,11 @@ fn administer(h: HWND, action: Action, full_restore: bool) -> Result<()> {
         t(
             "서버 이미지 검증 및 전송 후 Pod를 시작합니다. 몇 분이 걸릴 수 있습니다.",
             "Verifying the image, uploading if needed and starting the Pod. This may take several minutes.",
+        )
+    } else if latest {
+        t(
+            "서버에서 npm 최신 안정 버전을 확인하고 있습니다. 이미지 빌드에는 몇 분이 걸릴 수 있습니다.",
+            "Checking npm releases on the server. Building an image may take several minutes.",
         )
     } else {
         t(
@@ -1114,6 +1136,7 @@ fn administer(h: HWND, action: Action, full_restore: bool) -> Result<()> {
     task(h, progress, move || {
         if update_controller {
             crate::bootstrap::update_controller(&host, &owner)?;
+            setup::control_updated();
         }
         if bundled {
             crate::image::load_image(&host, &owner)?;
@@ -1142,11 +1165,10 @@ fn action(h: HWND, id: i32) -> Result<()> {
     match id {
         PC_JOIN => pc::recovery::begin(h)?,
         QUICK_NEW | QUICK_EXISTING | QUICK_FIRST => quick::begin(h, id)?,
-        POD_HUB | SHOW_COMPONENTS | HUB_LOGIN | HUB_MAIN_LOGIN | HUB_DEVICE | HUB_POOL
-        | HUB_LOGOUT | HUB_UPDATE | HUB_SHARED | HUB_TEST | HUB_UPGRADE | SHARED_TEST
-        | SHARED_ADD | SHARED_BACK | SHARED_OPEN | HUB_BACK | SHARED_HTTP | SHARED_RESPONSES => {
-            pod::handle(h, id)?
-        }
+        POD_HUB | SHOW_COMPONENTS | HUB_CHECK | HUB_LOGIN | HUB_MAIN_LOGIN | HUB_DEVICE
+        | HUB_POOL | HUB_LOGOUT | HUB_UPDATE | HUB_SHARED | HUB_TEST | HUB_UPGRADE
+        | SHARED_TEST | SHARED_ADD | SHARED_BACK | SHARED_OPEN | HUB_BACK | SHARED_HTTP
+        | SHARED_RESPONSES => pod::handle(h, id)?,
         LOCAL | SAVED | APPS | CLIENTS | PERSONAL => show_page(h, id),
         TO_MODELS => {
             show_page(h, MODEL_EDITOR);

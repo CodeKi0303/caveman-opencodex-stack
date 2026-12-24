@@ -26,17 +26,8 @@ const COMPONENTS: [(&str, &str, &str); 3] = [
 ];
 pub(super) fn bundle(f: &mut Flow<'_>, versions: Option<&Value>) {
     for (name, key, bundled) in COMPONENTS {
-        let detail = if let Some(v) = versions {
-            let current = v[key].as_str().unwrap_or("—");
-            format!(
-                "{}    {current}       ·       {}    {bundled}",
-                t("현재", "Installed"),
-                t("동봉", "Bundled")
-            )
-        } else {
-            bundled.to_owned()
-        };
-        f.row(name, &detail, vec![]);
+        let detail = versions.map_or(bundled, |v| v[key].as_str().unwrap_or("—"));
+        f.row(name, detail, vec![]);
     }
 }
 fn pool(c: &Value) -> String {
@@ -61,14 +52,20 @@ fn pool(c: &Value) -> String {
 fn hub(f: &mut Flow<'_>) {
     let host = server::owner(f.h);
     let title = t("Pod 구성 및 업데이트", "Pod & updates");
+    let check = btn(
+        t("업데이트 확인", "Check updates"),
+        Tap::Open(HUB_CHECK, Versions),
+    )
+    .when(ready(f.h, HUB_CHECK));
     if setup::legacy_control() {
-        f.head(&host, title, Some(go(t("Pod 목록", "My Pods"), HUB_BACK)));
+        f.head(&host, title, Some(check));
         f.notice(
             t("Linux 도구 갱신 필요", "Update the Linux tool"),
             &f.field(HUB_STATE),
             true,
         );
         f.buttons(vec![
+            go(t("Pod 목록", "My Pods"), HUB_BACK).link(),
             go(t("도구 갱신…", "Update tool…"), HUB_UPGRADE).main(),
         ]);
         return;
@@ -77,11 +74,7 @@ fn hub(f: &mut Flow<'_>) {
     let active = pod.as_ref().is_some_and(|v| v.active);
     let forwarding = pod.as_ref().is_some_and(|v| v.forward);
     let c = pod::components().unwrap_or_default();
-    f.head(
-        &host,
-        title,
-        Some(show(t("업데이트 확인", "Check updates"), Versions).when(active)),
-    );
+    f.head(&host, title, Some(check));
     f.line();
     if !active {
         f.notice(
@@ -140,7 +133,7 @@ fn hub(f: &mut Flow<'_>) {
     );
     if f.fold(1, t("설치된 구성 요소", "Installed components")) {
         bundle(f, Some(&c));
-        f.hint(t("세 구성 요소는 호환 이미지로 함께 업데이트합니다. 각 기기의 Codex CLI는 따로 갱신합니다.","Update all three components with a compatible image. Device CLI updates remain separate."));
+        f.hint(t("업데이트 확인을 누르면 서버에서 npm 최신 안정 버전을 조회합니다. 각 기기의 Codex CLI는 따로 갱신합니다.","Check updates queries npm on the server. Each device's Codex CLI is updated separately."));
     }
     f.buttons(vec![
         go(t("Pod 목록", "My Pods"), HUB_BACK).link(),
@@ -160,14 +153,39 @@ fn versions(f: &mut Flow<'_>) {
         t("업데이트 확인", "Check updates"),
         Some(back_btn()),
     );
-    f.hint(t(
-        "현재 설치된 버전과 이 폴더에 동봉된 이미지를 비교합니다.",
-        "Compare installed versions with the image in this folder.",
-    ));
-    let c = pod::components().unwrap_or_default();
-    bundle(f, Some(&c));
-    f.info(HUB_STATE);
+    if let Some(report) = pod::update_check() {
+        f.hint(if report.changed {
+            t(
+                "업데이트할 항목이 있습니다. 적용할 때 npm에서 최신 안정 버전을 다시 확인합니다.",
+                "Updates are available. The server checks npm again before applying them.",
+            )
+        } else {
+            t("현재 적용할 업데이트가 없습니다.", "No updates are needed.")
+        });
+        for (label, installed, latest) in report.rows {
+            let detail = format!(
+                "{}    {installed}       ·       {}    {latest}",
+                t("현재", "Installed"),
+                if label == "Bun" {
+                    t("OpenCodex 요구 버전", "Required by OpenCodex")
+                } else {
+                    t("npm 최신", "Latest on npm")
+                }
+            );
+            f.row(label, &detail, vec![]);
+        }
+    } else {
+        f.hint(t(
+            "서버에서 npm 버전을 다시 확인하세요.",
+            "Check npm versions on the server again.",
+        ));
+    }
     f.buttons(vec![
+        btn(
+            t("다시 확인", "Check again"),
+            Tap::Open(HUB_CHECK, Versions),
+        )
+        .when(ready(f.h, HUB_CHECK)),
         go(
             t("업데이트 및 복구 검토", "Review update and recovery"),
             HUB_UPDATE,
@@ -378,12 +396,19 @@ fn maintenance(f: &mut Flow<'_>) {
         t("업데이트 및 복구", "Update and recovery"),
         Some(go(t("돌아가기", "Back"), BACK_MAINT)),
     );
-    f.notice(t("현재 연결 유지","Keep current connections"),t("업데이트 전 상태를 백업합니다. 이미지 교체와 이전 이미지 전환은 기존 계정과 공유 모델 연결을 유지합니다.","Back up before updating. Image changes retain accounts and shared model connections."),false);
+    f.notice(
+        t("Pod 구성 요소 업데이트", "Update Pod components"),
+        t(
+            "서버에서 OpenCodex, Caveman, Codex CLI의 npm 최신 안정 버전과 OpenCodex가 요구하는 Bun 버전을 확인합니다. 변경이 있으면 새 이미지를 빌드하고 기존 상태를 백업한 뒤 전환합니다.",
+            "The server checks npm for stable OpenCodex, Caveman and Codex CLI releases and the Bun version required by OpenCodex. If needed, it builds an image and backs up existing state before switching.",
+        ),
+        false,
+    );
     f.input(
         IMAGE,
         t(
-            "서버 이미지 · 비우면 동봉 이미지",
-            "Server image · blank for bundled image",
+            "서버 이미지 · 비우면 npm 최신 안정 버전",
+            "Server image · blank for latest stable npm releases",
         ),
     );
     f.buttons(vec![

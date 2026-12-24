@@ -12,6 +12,7 @@ pub enum Action {
     Stop,
     Restart,
     Delete,
+    CheckUpdates,
     Update,
     Rollback,
     HostStatus,
@@ -93,6 +94,14 @@ fn image(value: &str) -> bool {
         && value.rsplit('/').next().is_some_and(|s| s.contains(':'))
 }
 
+pub fn exact_version(version: &str) -> bool {
+    version.len() <= 48
+        && version.split('.').count() == 3
+        && version
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub fn command(
     action: Action,
     name: &str,
@@ -110,12 +119,7 @@ pub fn command(
         ClientRestore => return Some("caveman-client restore".into()),
         HostStatus => return Some("cavectl host-codex status".into()),
         HostUpdate => {
-            if version.len() > 48
-                || version.split('.').count() != 3
-                || !version
-                    .split('.')
-                    .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            {
+            if !exact_version(version) {
                 return None;
             }
             return Some(format!("cavectl host-codex update --version {version}"));
@@ -168,6 +172,9 @@ pub fn command(
         Restart => format!("cavectl restart {name}"),
         Status => format!("cavectl status {name}"),
         Rollback => format!("cavectl rollback {name}"),
+        CheckUpdates if version.is_empty() => format!("cavectl update {name} --check"),
+        CheckUpdates => return None,
+        Update if version.is_empty() => format!("cavectl update {name} --latest"),
         Update => {
             if !image(version) {
                 return None;
@@ -261,6 +268,20 @@ mod tests {
             "cavectl install dev --bind 192.168.1.2 --auth server --image localhost/stack:v2"
         );
         assert!(command(Install, "dev", "192.168.1.2", "foo:bar;id", false).is_none());
+    }
+    #[test]
+    fn pod_updates_use_npm_by_default_and_only_accept_explicit_image_references() {
+        for (action, flag) in [(CheckUpdates, "--check"), (Update, "--latest")] {
+            assert_eq!(
+                command(action, "dev", "", "", false),
+                Some(format!("cavectl update dev {flag}"))
+            );
+            for bad in ["--check", "--latest", "latest", "org/app:v2 --force"] {
+                assert!(command(action, "dev", "", bad, false).is_none());
+            }
+            assert!(command(action, "dev;id", "", "", false).is_none());
+        }
+        assert!(command(CheckUpdates, "dev", "", "org/app:v2", false).is_none());
     }
     #[test]
     fn separates_the_linux_host_and_pod() {

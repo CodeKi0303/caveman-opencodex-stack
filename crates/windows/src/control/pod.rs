@@ -28,6 +28,11 @@ pub(super) const SHARED_TEST: i32 = 547;
 pub(super) const SHARED_ADD: i32 = 548;
 pub(super) const SHARED_BACK: i32 = 549;
 pub(super) const SHARED_OPEN: i32 = 550;
+pub(super) const HUB_CHECK: i32 = 597;
+static UPDATE_CHECK: Mutex<Option<ssh::UpdateCheck>> = Mutex::new(None);
+pub(super) fn update_check() -> Option<ssh::UpdateCheck> {
+    UPDATE_CHECK.lock().ok()?.clone()
+}
 static VERSIONS: Mutex<Option<Value>> = Mutex::new(None);
 pub(super) fn components() -> Option<Value> {
     VERSIONS.lock().ok()?.clone()
@@ -188,6 +193,7 @@ pub(super) fn pair_verified(
 }
 
 pub(super) fn reset(h: HWND) {
+    *UPDATE_CHECK.lock().unwrap() = None;
     *VERSIONS.lock().unwrap() = None;
     for id in [HUB_STATE, HUB_MODEL, SHARED_URL, SHARED_KEY, SHARED_MODEL] {
         set(h, id, "")
@@ -197,6 +203,7 @@ pub(super) fn reset(h: HWND) {
     }
 }
 pub(super) fn prepare(h: HWND) {
+    *UPDATE_CHECK.lock().unwrap() = None;
     *VERSIONS.lock().unwrap() = None;
     let pod = setup::current(h);
     let active = pod
@@ -504,6 +511,31 @@ pub(super) fn handle(h: HWND, id: i32) -> Result<()> {
     }
     if id == HUB_UPDATE {
         show_page(h, MAINTENANCE);
+        return Ok(());
+    }
+    if id == HUB_CHECK {
+        // The read-only check uses the verified tool in this release. Do not
+        // replace the SSH user's controller just to preview npm versions.
+        *UPDATE_CHECK.lock().unwrap() = None;
+        task(
+            h,
+            t(
+                "서버에서 npm 최신 안정 버전을 확인하고 있습니다.",
+                "Checking npm releases on the server.",
+            ),
+            move || {
+                let report = ssh::check_updates(&target.host, &target.owner, &selected)?;
+                *UPDATE_CHECK.lock().unwrap() = Some(report);
+                Ok((
+                    t(
+                        "설치 버전과 npm 최신 안정 버전을 확인했습니다.",
+                        "Checked installed and latest stable npm versions.",
+                    )
+                    .into(),
+                    Next::Stay,
+                ))
+            },
+        );
         return Ok(());
     }
     if id == HUB_UPGRADE {

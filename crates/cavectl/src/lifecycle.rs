@@ -28,6 +28,7 @@ mod connections;
 mod deletion;
 mod images;
 pub(crate) mod network;
+mod packages;
 pub(crate) mod pod_tools;
 mod service;
 
@@ -432,7 +433,8 @@ fn configure(paths: &Layout, i: &Instance) -> Result<()> {
 }
 
 enum Change {
-    Update(Option<String>),
+    Image(String),
+    Packages { check: bool },
     PreviousImage,
     FullRestore,
 }
@@ -479,10 +481,8 @@ fn update(
     health(paths, current)?;
     let saved = backups(&dir)?;
     let mut next = current.clone();
-    if let Change::Update(image) = change {
-        if let Some(image) = image {
-            next.image = image;
-        }
+    if let Change::Image(image) = change {
+        next.image = image;
         next.image_id = pull(&next.image)?;
         ensure!(
             !current.mapped_ports || mapped_listeners(&next.image_id)?,
@@ -491,6 +491,20 @@ fn update(
         if next.image_id == current.image_id && next.image == current.image {
             return deployed(paths, current, json, "unchanged", None);
         }
+    } else if let Change::Packages { check } = change {
+        // Resolve, build and probe while requests are still being served.
+        let plan = packages::discover(&dir, current)?;
+        if check {
+            return plan.report(json);
+        }
+        if !plan.changed {
+            return deployed(paths, current, json, "unchanged", None);
+        }
+        (next.image, next.image_id) = plan.build(&dir, current)?;
+        ensure!(
+            !current.mapped_ports || mapped_listeners(&next.image_id)?,
+            "updated image lost mapped Pod port support"
+        );
     } else {
         let last = saved.last().context("no known-good backup")?;
         next = Instance::load(&last.join("instance.json"), name)?;
@@ -800,12 +814,14 @@ pub fn run(paths: Layout, cli: Cli) -> Result<()> {
         Action::Update {
             name,
             image,
+            latest: _,
+            check,
             force,
             fingerprint,
         } => update(
             &paths,
             &paths.read(&name)?,
-            Change::Update(image),
+            image.map_or(Change::Packages { check }, Change::Image),
             fingerprint,
             force,
             json,

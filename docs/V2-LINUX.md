@@ -151,13 +151,18 @@ CLI에서 이미지를 함께 정리하려면 삭제 명령 끝에 `--remove-ima
 
 ```bash
 cavectl status lab --json
-cavectl update lab
+cavectl update lab --check --json
+cavectl update lab --latest
 cavectl update lab --image ghcr.io/codeki0303/caveman-opencodex-stack:stable
 cavectl rollback lab --image-only
 cavectl doctor
 ```
 
-`update`는 현재 이미지 참조를 다시 확인합니다. 새 다이제스트를 사용하려면 `--image`에 명시하세요. 서버가 정상 실행 중일 때 업데이트 및 롤백할 수 있습니다. 새 이미지의 Pod Codex 실행을 먼저 확인하고 이전 이미지를 보관합니다. 유지 관리 중에는 새 요청에 503을 반환하고 진행 중인 요청이 끝날 때까지 최대 30분 기다립니다. 시간이 지나도 요청이 남아 있으면 서비스를 실행한 상태로 작업을 취소합니다. 새 버전이 준비되지 않으면 이전 설정과 상태 복원을 시도합니다.
+패치된 `cavectl update lab --check`는 설치 버전과 npm 최신 안정판을 비교합니다. `cavectl update lab`과 `--latest`는 실행 시 다시 조회하고 차이가 있을 때만 배포합니다. 기존 명령을 예약해 두었다면 이 동작 변경에 주의하세요.
+저장소나 로컬에 있는 특정 이미지를 쓰려면 `--image`를 명시하세요. 이 경우 npm 조회는 생략합니다.
+[온라인 업데이트와 복구](POD-UPDATES.ko.md)
+
+서버가 정상 실행 중일 때 업데이트 및 롤백할 수 있습니다. 새 이미지의 Pod Codex 실행을 먼저 확인하고 이전 이미지를 보관합니다. 유지 관리 중에는 새 요청에 503을 반환하고 진행 중인 요청이 끝날 때까지 최대 30분 기다립니다. 시간이 지나도 요청이 남아 있으면 서비스를 실행한 상태로 작업을 취소합니다. 새 버전이 준비되지 않으면 이전 설정과 상태 복원을 시도합니다.
 
 **현재 연결을 유지하는 이전 이미지 전환**은 `cavectl rollback lab --image-only`입니다. 업데이트 후 추가한 공급자와 계정도 계속 사용합니다. 기존 명령 `cavectl rollback lab`은 이미지와 상태를 모두 백업 시점으로 돌립니다. 데이터까지 복원할 때만 사용하세요. 제어창에서는 **고급 → 전체 복원**에 해당합니다.
 

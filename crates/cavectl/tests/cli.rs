@@ -101,12 +101,45 @@ if test "$1 $2" = 'exec -i' && test "$4" = '/usr/local/bin/node'; then
     printf '{"version":1,"providers":["%064d"],"accounts":[],"clients":[],"shared":true,"settings":"%064d","main":false}\n' "$n" 3
     exit
 fi
+if test "$1 $2" = 'run --rm'; then
+    case "$*" in
+        *'--entrypoint /app/node_modules/.bin/bun '*)
+            case "$*" in *--network=none*startServer*) ;; *) exit 66;; esac
+            echo opencodex-probe >> "$HOME/events"
+            test ! -f "$HOME/probe-fail" || exit 67
+            exit ;;
+        *'--entrypoint /usr/local/bin/node '*)
+            echo npm-check >> "$HOME/events"
+            case "$*" in *--pull=never*--read-only*--env-file*runtime-proxy.env*' check') ;; *) exit 61;; esac
+            case "$*" in *'/state:'*|*'/secrets:'*|*'fixture:password'*) exit 62;; esac
+            if test -f "$HOME/npm-fail"; then echo private-npm-details >&2; exit 63; fi
+            now='{"opencodex":"2.100.22","caveman":"5.1.0","codex":"0.177.3","bun":"1.4.4"}'
+            next=$now
+            changed=false
+            if test -f "$HOME/new-version"; then
+                next='{"opencodex":"2.100.35","caveman":"5.1.0","codex":"0.180.0","bun":"1.5.0"}'
+                changed=true
+            fi
+            printf '{"ok":true,"changed":%s,"current":%s,"latest":%s}\n' "$changed" "$now" "$next"
+            exit ;;
+    esac
+fi
+if test "$1" = build; then
+    case "$*" in *--pull=never*--http-proxy=false*'--secret id=runtime_proxy,src='*runtime-proxy.env*) ;; *) exit 64;; esac
+    echo npm-build >> "$HOME/events"
+    test ! -f "$HOME/build-fail" || exit 65
+    while test "$1" != --iidfile; do shift; done
+    printf 'sha256:%064d\n' 3 > "$2"
+    for context in "$@"; do :; done
+    cat "$context/Containerfile" > "$HOME/recipe"
+    exit
+fi
 echo "$*" >> "$HOME/events"
 case "$1 $2" in
   'exec -i') cat > "$HOME/callback" ;;
   'container exists') test -f "$HOME/active" ;;
   'container inspect') echo alpha ;;
-  'image inspect') printf '%064d\n' 1 ;;
+  'image inspect') case "$*" in *localhost/caveman-stack:packages-*) printf '%064d\n' 3 ;; *) printf '%064d\n' 1 ;; esac ;;
   'image save') touch "$4" ;;
   'image load') test -f "$4" ;;
   'pull --quiet') printf '%064d\n' 2 ;;
@@ -353,6 +386,92 @@ fn isolated_install_no_clobber_and_rollback() {
         "before"
     );
     assert!(s.home.join("active").exists());
+}
+
+#[test]
+fn package_preview_noop_and_upgrade_use_live_resolution_and_normal_recovery() {
+    let s = Sandbox::new();
+    let before = s.install();
+    let pin = before["fingerprint_sha256"].as_str().unwrap();
+    let preview = ["update", "alpha", "--check", "--fingerprint", pin];
+    let apply = ["update", "alpha", "--latest", "--fingerprint", pin];
+    let receipt = s.dir().join("instance.json");
+    let original = fs::read(&receipt).unwrap();
+    let events = || fs::read_to_string(s.home.join("events")).unwrap();
+    s.output(&["update", "alpha", "--check", "--force"], false);
+    s.output(
+        &[
+            "update",
+            "alpha",
+            "--latest",
+            "--image",
+            "localhost/fake:dev",
+        ],
+        false,
+    );
+    s.output(
+        &[
+            "update",
+            "alpha",
+            "--check",
+            "--fingerprint",
+            &"a".repeat(64),
+        ],
+        false,
+    );
+    assert!(!events().contains("npm-check"));
+    assert_eq!(s.ok(&preview)["changed"], false);
+    assert_eq!(s.ok(&apply)["deployment"]["mode"], "unchanged");
+    fs::write(s.home.join("new-version"), "").unwrap();
+    let check = s.ok(&preview);
+    assert_eq!(check["changed"], true);
+    assert_eq!(check["latest"]["bun"], "1.5.0");
+    assert_eq!(fs::read(&receipt).unwrap(), original);
+    assert!(!events().contains("npm-build"));
+    assert_eq!(fs::read_dir(s.dir().join("backups")).unwrap().count(), 0);
+    let updated = s.ok(&apply);
+    assert_eq!(updated["deployment"]["mode"], "preserved");
+    assert_eq!(updated["image_id"], format!("sha256:{:064}", 3));
+    assert_eq!(events().matches("npm-check").count(), 4);
+    assert_eq!(events().matches("npm-build").count(), 1);
+    assert_eq!(events().matches("opencodex-probe").count(), 1);
+    let recipe = fs::read_to_string(s.home.join("recipe")).unwrap();
+    assert!(recipe.starts_with(&format!("FROM {:064}\n", 1)));
+    assert!(recipe.contains("ENV CODEX_CLIENT_VERSION=0.180.0"));
+    assert!(recipe.contains("\"bun\":\"1.5.0\""));
+    assert!(!recipe.contains("admin-key"));
+    assert_eq!(
+        s.ok(&["rollback", "alpha", "--image-only"])["image_id"],
+        before["image_id"]
+    );
+}
+
+#[test]
+fn package_lookup_and_build_fail_before_maintenance_and_never_fall_back() {
+    let s = Sandbox::new();
+    let before = s.install();
+    fs::write(s.home.join("new-version"), "").unwrap();
+    for marker in ["npm-fail", "build-fail", "probe-fail"] {
+        let file = s.home.join(marker);
+        fs::write(&file, "").unwrap();
+        let result = s.output(&["update", "alpha"], false);
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("private-npm-details"));
+        assert_eq!(s.ok(&["status", "alpha"])["image_id"], before["image_id"]);
+        assert_eq!(fs::read_dir(s.dir().join("backups")).unwrap().count(), 0);
+        assert!(!s.dir().join("state/maintenance").exists());
+        assert!(
+            !fs::read_dir(s.dir())
+                .unwrap()
+                .flatten()
+                .any(|p| p.file_name().to_string_lossy().starts_with(".packages-"))
+        );
+        assert!(
+            !fs::read_to_string(s.home.join("events"))
+                .unwrap()
+                .contains(" stop ")
+        );
+        fs::remove_file(file).unwrap();
+    }
 }
 
 #[test]

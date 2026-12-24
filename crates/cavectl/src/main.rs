@@ -93,11 +93,18 @@ enum Action {
         #[arg(long)]
         fingerprint: String,
     },
-    /// Pull and verify an image, drain requests, back up, deploy and probe.
+    /// Discover and apply stable Pod packages, or deploy an explicit image.
     Update {
         name: Name,
-        #[arg(long)]
+        /// Use an explicit local/registry image instead of resolving npm packages.
+        #[arg(long, conflicts_with_all = ["latest", "check"])]
         image: Option<String>,
+        /// Resolve the latest stable Pod packages at execution time (default).
+        #[arg(long)]
+        latest: bool,
+        /// Compare installed versions with npm without building or restarting.
+        #[arg(long, conflicts_with_all = ["latest", "force"])]
+        check: bool,
         /// Refuse a replacement Pod with the same name.
         #[arg(long)]
         fingerprint: Option<String>,

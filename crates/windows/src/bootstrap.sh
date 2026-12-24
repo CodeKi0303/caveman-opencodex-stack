@@ -26,7 +26,8 @@ oauth1_control=515f936abde0fbd41ab5175d6aa9c9dea62fdd4cca4221db5b015a33dae220d8
 preserve1_control=eb80402e731a8e57b1557e038f1da7787b37814c30715dab0a24b4d826a5e0fb
 network1_control=07d4602ac33fd53e8b8b6d2626da1efe3252ab563e92000e77b271921e128763
 alpha10_control=07974e5edbe84f42d74ed34b009767d06e50f864b6aa492c7eb303af4ad00229
-recognized_control() { [[ $1 == "$alpha10_control" || $1 == "$network1_control" || $1 == "$preserve1_control" || $1 == "$oauth1_control" || $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
+alpha11_control=de3565efd20e06bc5148b66c6cfe90c3b9a15a7a52d6884ac121251225925b84
+recognized_control() { [[ $1 == "$alpha11_control" || $1 == "$alpha10_control" || $1 == "$network1_control" || $1 == "$preserve1_control" || $1 == "$oauth1_control" || $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
 case "$mode" in inspect|install|issuer|controller|maintenance) ;; *) exit 2 ;; esac
 fail() { printf 'CAVE2_ERROR|%s\n' "$1"; exit 1; }
 caller=$(id -un) || fail invalid_owner
@@ -207,8 +208,12 @@ if [[ $mode == maintenance ]]; then
     fi
     [[ ${2:-} =~ ^[a-z][a-z0-9-]{0,30}$ ]] || fail command
     if [[ ${1:-} == update ]]; then
-        [[ $# == 6 && $3 == --image && $4 =~ ^[[:alnum:]][[:alnum:]_./:@-]*$ &&
-           $5 == --fingerprint && $6 =~ ^[a-fA-F0-9]{64}$ ]] || fail command
+        [[ $2 != *- && (
+           ( $# == 5 && ( $3 == --check || $3 == --latest ) &&
+             $4 == --fingerprint && $5 =~ ^[a-fA-F0-9]{64}$ ) ||
+           ( $# == 6 && $3 == --image && $4 =~ ^[[:alnum:]][[:alnum:]_./:@-]*$ &&
+             $5 == --fingerprint && $6 =~ ^[a-fA-F0-9]{64}$ )
+        ) ]] || fail command
     elif [[ ${1:-} == rollback ]]; then
         [[ ( $# == 4 && $3 == --fingerprint && $4 =~ ^[a-fA-F0-9]{64}$ ) ||
            ( $# == 5 && $3 == --image-only && $4 == --fingerprint && $5 =~ ^[a-fA-F0-9]{64}$ ) ]] || fail command

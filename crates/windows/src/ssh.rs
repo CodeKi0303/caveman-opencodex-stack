@@ -118,14 +118,28 @@ pub(crate) fn failure(
             "SSH 연결 성공. 이 계정에서 cavectl을 찾지 못했습니다. Pod 소유자 계정과 ~/.local/bin 설치를 확인하세요.",
             "SSH connected, but cavectl is missing. Check the Pod owner's account and ~/.local/bin installation.",
         ),
-        _ if matches!(action, Action::Update | Action::Rollback)
-            && message.contains("Pod identity changed") =>
+        _ if matches!(
+            action,
+            Action::CheckUpdates | Action::Update | Action::Rollback
+        ) && message.contains("Pod identity changed") =>
         {
             t(
                 "같은 이름의 Pod 인증서가 바뀌었습니다. 이미지를 교체하지 않았습니다. 목록을 갱신하고 대상을 확인하세요.",
                 "Pod identity changed. No image replacement was performed. Refresh the list and verify the target.",
             )
         }
+        _ if matches!(action, Action::CheckUpdates | Action::Update)
+            && message.contains("npm version check failed") =>
+        {
+            t(
+                "npm 최신 안정 버전을 확인하지 못했습니다. 서버의 인터넷 연결과 프록시·CA 설정을 확인하세요.",
+                "Could not check stable npm versions. Verify server connectivity, proxy and CA settings.",
+            )
+        }
+        _ if action == Action::Update && message.contains("Pod package build failed") => t(
+            "새 Pod 이미지 빌드에 실패했습니다. 패키지 호환성, 다운로드 경로와 서버 저장 공간을 확인하세요.",
+            "Pod image build failed. Check package compatibility, download access and server disk space.",
+        ),
         _ if action == Action::Delete && message.contains("selected Pod identity changed") => t(
             "Pod가 변경되어 삭제하지 않았습니다. 목록을 갱신한 뒤 다시 선택하세요.",
             "The selected Pod changed. Refresh the list and select it again.",
@@ -959,6 +973,61 @@ impl Deployment {
         }
     }
 }
+#[derive(Clone)]
+pub(crate) struct UpdateCheck {
+    pub changed: bool,
+    pub rows: Vec<(&'static str, String, String)>,
+}
+
+impl UpdateCheck {
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.len() <= 4096, "{}", invalid_reply());
+        let report = json(bytes)?;
+        ensure!(report["ok"] == true, "{}", invalid_reply());
+        let changed = report["changed"].as_bool().context(invalid_reply())?;
+        let mut rows = Vec::new();
+        for (label, key) in [
+            ("OpenCodex", "opencodex"),
+            ("Caveman", "caveman"),
+            ("Codex CLI", "codex"),
+            ("Bun", "bun"),
+        ] {
+            let read = |field: &str| {
+                report[field][key]
+                    .as_str()
+                    .filter(|s| admin::exact_version(s))
+                    .map(str::to_owned)
+                    .context(invalid_reply())
+            };
+            rows.push((label, read("current")?, read("latest")?));
+        }
+        ensure!(
+            changed == rows.iter().any(|(_, from, to)| from != to),
+            "{}",
+            invalid_reply()
+        );
+        Ok(Self { changed, rows })
+    }
+}
+
+pub(crate) fn check_updates(host: &str, owner: &str, pod: &Pod) -> Result<UpdateCheck> {
+    let pin = pod
+        .fingerprint
+        .as_deref()
+        .filter(|v| pod.active && admin::fingerprint(v))
+        .context(invalid_reply())?;
+    let action = Action::CheckUpdates;
+    let command = admin::command(action, &pod.name, "", "", false).context(invalid_reply())?;
+    let bytes = crate::bootstrap::maintenance(
+        host,
+        owner,
+        &format!("{command} --fingerprint {pin}"),
+        action,
+        &pod.name,
+    )?;
+    UpdateCheck::parse(&bytes)
+}
+
 pub(crate) fn deploy(
     host: &str,
     owner: &str,
@@ -1135,7 +1204,7 @@ pub fn summary(action: Action, owner: &str, bytes: &[u8]) -> Result<String> {
             identifier(&json(bytes)?["version"])?
         )),
         List | Devices => list(&json(bytes)?, action == Devices),
-        Delete => bail!("{}", invalid_reply()), // Requires a receipt bound to the selected name.
+        Delete | CheckUpdates => bail!("{}", invalid_reply()), // Require a bound maintenance request.
         Install | Start | Stop | Restart | Status | Update | Rollback => {
             Ok(Pod::parse(&json(bytes)?)?.label())
         }
@@ -1145,6 +1214,35 @@ pub fn summary(action: Action, owner: &str, bytes: &[u8]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_preview_requires_all_four_exact_versions() -> Result<()> {
+        let current = serde_json::json!({
+            "opencodex":"2.100.22","caveman":"5.1.0","codex":"0.177.3","bun":"1.4.4"
+        });
+        let mut report =
+            serde_json::json!({"ok":true,"changed":false,"current":current,"latest":current});
+        let parse = |value: &Value| UpdateCheck::parse(value.to_string().as_bytes());
+        assert!(!parse(&report)?.changed);
+        report["changed"] = true.into();
+        assert!(parse(&report).is_err());
+        report["latest"]["codex"] = "0.180.0".into();
+        let result = parse(&report)?;
+        assert!(result.changed);
+        assert_eq!(result.rows.len(), 4);
+        assert_eq!(
+            result.rows[2],
+            ("Codex CLI", "0.177.3".into(), "0.180.0".into())
+        );
+        for invalid in ["", "latest", "5.0.1-beta", "1.2.3\nprivate"] {
+            report["latest"]["bun"] = invalid.into();
+            assert!(parse(&report).is_err());
+        }
+        report["latest"]["bun"] = "1.5.0".into();
+        report["current"]["codex"] = Value::Null;
+        assert!(parse(&report).is_err());
+        Ok(())
+    }
 
     #[test]
     fn require_explicit_recovery_and_a_verified_connection_receipt() -> Result<()> {

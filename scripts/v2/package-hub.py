@@ -1,9 +1,11 @@
-"""Create the CaveCodex Hub full Windows ZIP and the Alpha.10 overlay."""
+"""Build a full Hub ZIP from Alpha.10 or a controller-only patch for Alpha.11."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
 import runpy
+import re
 import shutil
+import tarfile
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -12,14 +14,14 @@ digest, hashes, include = (tools[k] for k in ("digest", "hashes", "include"))
 require, safe_name = tools["require"], tools["safe_name"]
 PREVIOUS = "6c4d32d8b9a88f49afed0fcff0cd410744adbb4bbc3af056e8baca7cb3eaeede"
 TAG = "2.0.0-alpha.11"
-NEW_TOOLS = "47e5cd829e3a4df60a23cb65000360e8820027274026351ccdb45395901a3f24"
 PREFIX = "CaveCodex-Hub-Alpha11"
 NAME = "CaveCodex Hub.exe"
 GUIDE = "docs/CAVECODEX-HUB.ko.md"
 
 
 def build(inputs):
-    require(digest(inputs.base) == PREVIOUS, "Use the published Alpha.10 Windows ZIP")
+    if not inputs.pod_patch:
+        require(inputs.base and digest(inputs.base) == PREVIOUS, "Use the published Alpha.10 Windows ZIP")
     out = inputs.output.resolve(strict=True)
     folder = out / (PREFIX + "-Windows")
     full = folder.with_suffix(".zip")
@@ -29,9 +31,10 @@ def build(inputs):
         require(not item.exists() and not item.is_symlink(), "Use a new destination")
     source = ROOT / "crates/windows"
     gui = (inputs.bin / "ControlRoom.exe").read_bytes()
-    bridge = (inputs.bin / "Bridge.exe").read_bytes()
+    bridge = None if inputs.pod_patch else (inputs.bin / "Bridge.exe").read_bytes()
+    executables = [gui] if inputs.pod_patch else [gui, bridge]
     mark = (source / "assets/hub.ico").read_bytes()
-    for exe in (gui, bridge):
+    for exe in executables:
         require(exe.startswith(b"MZ") and "CaveCodex Hub".encode("utf-16le") in exe, "Missing branding")
         require(TAG.encode("utf-16le") in exe, "Binary version mismatch")
         require(not any(b in exe.lower() for b in
@@ -40,15 +43,32 @@ def build(inputs):
     require(b"CaveCodex.Hub.NativePane.1" in gui, "Missing native Windows interface")
     require(b"apply-ca" in gui and b"remove-ca" in gui and "CA 인증서 첨부".encode() in gui,
             "Missing certificate controls")
-    for exe in (gui, bridge):
+    for exe in executables:
         require(all(flag not in exe for flag in (b"window.caveman", b"caveman://localhost/",
                                                  b"CreateCoreWebView2EnvironmentWithOptions", b"ICoreWebView2")),
                 "Browser engine in a native executable")
     for resource in ("src/pc_agent.py", "src/bootstrap.sh", "assets/hub-64.png"):
         require((source / resource).read_bytes() in gui, "Rebuild ControlRoom after editing " + resource)
-    require(digest(inputs.linux) == NEW_TOOLS, "Expected Alpha.11 Linux archive")
-    for pin in (tools["IMAGE_SHA"], NEW_TOOLS, *tools["CLI"].values()):
+    pins = dict(re.findall(r'const (\w*SHA256): &str = "([a-f0-9]{64})";',
+                           (source / "src/bootstrap.rs").read_text(encoding="utf8")))
+    require(digest(inputs.linux) == pins["SHA256"], "Rebuild with package-hub-linux.py --pin")
+    with tarfile.open(inputs.linux) as tar:
+        for name, key in (("bin/cavectl", "CAVECTL_SHA256"), ("bin/caveman-client", "ISSUER_SHA256")):
+            require(sha256(tar.extractfile(name).read()).hexdigest() == pins[key], name)
+    for pin in (tools["IMAGE_SHA"], *pins.values(), *tools["CLI"].values()):
         require(pin.encode() in gui, "Missing package pin")
+    if inputs.pod_patch:
+        patch = out / "CaveCodex-Hub-v2-Pod-Update.zip"
+        docs = ("docs/POD-UPDATES.ko.md", "docs/KEEP-CONNECTIONS.ko.md", GUIDE)
+        files = {NAME: inputs.bin / "ControlRoom.exe", "ControlRoom.exe": inputs.bin / "ControlRoom.exe",
+                 tools["LINUX"]: inputs.linux, **{doc: ROOT / doc for doc in docs}}
+        with ZipFile(patch, "x") as overlay:
+            for name, path in files.items():
+                include(overlay, name, path)
+        with ZipFile(patch) as overlay:
+            require(hashes(overlay) == {n: digest(p) for n, p in files.items()}, "Patch mismatch")
+        print(patch.name, digest(patch))
+        return
     guide = (ROOT / GUIDE).read_bytes().replace(b"\r\n", b"\n")
     require(TAG.encode() in guide, "Verify the Windows guide")
     files = {NAME: gui, "ControlRoom.exe": gui, "Bridge.exe": bridge,
@@ -56,7 +76,8 @@ def build(inputs):
              tools["LINUX"]: inputs.linux.read_bytes()}
     for doc in ("README.md", "CHANGELOG.md", "THIRD_PARTY.md", "docs/CODEX-POOL-OAUTH.ko.md",
                 "docs/QUICK-SETUP.ko.md", "docs/V2-WINDOWS.md", "docs/V2-LINUX.md",
-                "docs/V2-RELEASE.md", "docs/POD-CONNECTIVITY.ko.md"):
+                "docs/V2-RELEASE.md", "docs/POD-CONNECTIVITY.ko.md", "docs/KEEP-CONNECTIONS.ko.md",
+                "docs/POD-UPDATES.ko.md"):
         files[doc] = (ROOT / doc).read_bytes().replace(b"\r\n", b"\n")
     with ZipFile(inputs.base) as base:
         prior = hashes(base)
@@ -102,7 +123,9 @@ def build(inputs):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("base", "bin", "linux", "output"):
+    parser.add_argument("--pod-patch", action="store_true", help="Ship changed files for Alpha.11")
+    parser.add_argument("--base", type=Path)
+    for option in ("bin", "linux", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--verify-base", action="append", default=[], type=Path)
     build(parser.parse_args())

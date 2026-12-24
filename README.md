@@ -1,6 +1,13 @@
 # CaveCodex Hub
 
-**v2.0.0-alpha.11 · Windows x64 프리릴리스**
+**v2.0.0-alpha.11 기반 · Windows x64 Pod 업데이트 패치**
+
+**Pod 구성 및 업데이트 → 업데이트 확인**에서 실행 중인 Pod의 버전과 npm 최신 안정 버전을 비교합니다.
+**업데이트 및 복구 검토**에서 서버 이미지 칸을 비우고 **백업 후 업데이트…**를 선택하면
+OpenCodex, Caveman, Pod용 Codex CLI와 필요한 Bun을 자동으로 갱신합니다. 변경이 없으면 서버를 재시작하지 않습니다.
+[패치 적용 방법과 검증 범위](docs/POD-UPDATES.ko.md)
+
+아래 Alpha.11 배포 링크는 패치를 적용하기 전의 기본 설치본입니다.
 
 **조직의 공개 CA가 필요할 때** 기존 Pod의 **연결 검사 → 프록시 및 CA → CA 인증서 첨부…**에서 파일을 선택하세요. 임시 검사 후 해당 Pod에만 적용할 수 있습니다. [인증서 적용과 제거](docs/CAVECODEX-HUB.ko.md)
 
