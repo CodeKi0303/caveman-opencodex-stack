@@ -183,6 +183,8 @@ fn ready(h: HWND, id: i32) -> bool {
         QUICK_EXISTING => TO_NETWORK,
         HUB_CHECK => 216, // Same active Pod and certificate binding as Update.
         PC_JOIN => PC_STATUS,
+        PC_FORCE => PC_SYNC,
+        MODEL_FORCE => DASHBOARD_SYNC,
         CA_PICK | CA_CLEAR | CA_APPLY | CA_ONLY | CA_REMOVE => OUT_RETRY,
         _ => id,
     };

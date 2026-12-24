@@ -10,7 +10,10 @@ tool_digest=${4:-}
 issuer_digest=${5:-}
 legacy_digest=8b1f2b2588898dd83c6ef14dc60244a2db1e91039392126453ab1f5a468da83b
 previous_digest=4db0884a044b7ce39cc4bc16f43b383da78b27f53016fb171b875a61bf0b31da
-legacy_issuer() { [[ $1 == "$legacy_digest" || $1 == "$previous_digest" ]]; }
+alpha14_issuer=f75ffbd56d9b9fdfd0ce70c1cc2f230bb8607c377c191c2ce761ad805cfffccc
+legacy_issuer() {
+    [[ $1 != "$issuer_digest" && ( $1 == "$legacy_digest" || $1 == "$previous_digest" || $1 == "$alpha14_issuer" ) ]]
+}
 old_control=16c9c6b39e5985db7afb3cdaeb424d88df8dae07910673c8b44f00286d4bd9a9
 personal_control=088afc912d773ae215c741b3ef547868578de36fd6b7bfff498cb2f4c741b87d
 deletion_control=0dc373a2a9f6c3c7722b0ae03a919ea7ee600ef9a2c37b5b186b995e64b81a1c

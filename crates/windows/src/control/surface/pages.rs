@@ -850,6 +850,31 @@ fn tools(f: &mut Flow<'_>) {
         vec![btn(t("동기화", "Sync"), Tap::Open(sync, Tools)).link()],
     );
     if remote {
+        if let Some(code) = f
+            .live
+            .profile()
+            .and_then(|p| p["remote"][&f.ui.pc]["sync_reason"].as_str())
+        {
+            f.notice(
+                t("모델 설정 · 마지막 확인", "Last model check"),
+                models::reason(code),
+                code != "applied",
+            );
+        } else {
+            f.hint(t(
+                "강제 동기화 전에 이 기기의 상태를 확인하세요.",
+                "Check this device's status before forcing a sync.",
+            ));
+        }
+    }
+    f.buttons(vec![
+        btn(
+            t("강제 동기화…", "Force sync…"),
+            Tap::Open(if remote { PC_FORCE } else { MODEL_FORCE }, Tools),
+        )
+        .danger(),
+    ]);
+    if remote {
         f.row(
             t("기기 등록", "Registration"),
             &f.ui.pc,
@@ -1094,6 +1119,33 @@ fn list_range(f: &mut Flow<'_>, devices: bool, count: usize) -> std::ops::Range<
     }
     start..end
 }
+// Older Pods use one conflict status for both local edits and I/O errors.
+// Only associate a cached check with a known device in this account.
+fn remote_check<'a>(live: &'a desktop::View, row: &Value) -> Option<(&'a String, &'a Value)> {
+    let device = row["device"].as_str()?;
+    let account = live.account.as_ref()?;
+    if row["current"] == true {
+        return None;
+    }
+    live.profile()?["remote"]
+        .as_object()?
+        .iter()
+        .find(|(address, report)| account.recent.contains(address) && report["device"] == device)
+}
+fn sync_label(live: &desktop::View, row: &Value) -> &'static str {
+    if row["state"] == "conflict" && !row["reason"].is_string() {
+        if let Some((_, report)) = remote_check(live, row) {
+            match value(report, "sync_state") {
+                "error" | "conflict" | "unverified" => {
+                    return models::state(value(report, "sync_state"));
+                }
+                _ => {}
+            }
+        }
+        return t("동기화 확인 필요", "Check sync");
+    }
+    models::state(value(row, "state"))
+}
 fn models_page(f: &mut Flow<'_>) {
     let group = models::display_group();
     let heading = if group.is_some() {
@@ -1239,7 +1291,7 @@ fn models_page(f: &mut Flow<'_>) {
         } else {
             t("등록 기기", "Registered device")
         };
-        let row = show(format!("{}   ›", models::state(value(d, "state"))), Sync(i)).link();
+        let row = show(format!("{}   ›", sync_label(f.live, d)), Sync(i)).link();
         f.row(name, label, vec![row]);
     }
     f.hint(t(
@@ -1249,6 +1301,7 @@ fn models_page(f: &mut Flow<'_>) {
     f.buttons(vec![
         go(t("내 기기로", "My device"), LOCAL).link(),
         go(t("공유 모델 연결", "Shared model"), SHARED_OPEN),
+        go(t("상태 새로고침", "Refresh status"), LOAD_MODELS),
     ]);
 }
 fn choose_model(f: &mut Flow<'_>) {
@@ -1272,34 +1325,41 @@ fn device_status(f: &mut Flow<'_>, i: usize) {
         t("동기화 상태", "Sync status"),
         Some(back_btn()),
     );
-    let message = match state {
-        "applied" => t(
-            "새 Codex 세션에서 변경된 설정을 사용합니다.",
-            "New sessions use the updated settings.",
-        ),
-        "conflict" => t(
-            "이 기기에서 직접 변경한 설정을 확인하세요.",
-            "Check local edits before syncing.",
-        ),
-        "unavailable" => t(
-            "서버에서 사용할 수 있는 모델을 선택하세요.",
-            "Select a model available on this Pod.",
-        ),
-        "unverified" => t(
-            "기기 설정에서 연결 도구를 업데이트하고 모델을 동기화하세요.",
-            "Update the device client and sync its catalog.",
-        ),
-        _ => t(
-            "기기에서 브리지가 실행 중인지 확인하세요.",
-            "Check whether this device’s bridge is running.",
-        ),
+    let checked = remote_check(f.live, row);
+    let message = match row["reason"].as_str() {
+        Some(code) => models::reason(code),
+        None => match state {
+            "applied" | "unavailable" => models::reason(state),
+            "conflict" | "error" | "unverified" => t(
+                "기기 설정에서 ‘상태 확인’을 누르세요. 이전 연결 도구는 ‘설치 및 연결…’로 갱신하세요.",
+                "Check status in Device settings. Use Install and link to update an older client.",
+            ),
+            _ => t(
+                "기기에서 브리지가 실행 중인지 확인하세요.",
+                "Check whether this device’s bridge is running.",
+            ),
+        },
     };
-    f.notice(models::state(state), message, state != "applied");
-    f.buttons(vec![if row["current"] == true {
-        go(t("이 PC 동기화", "Sync this PC"), DASHBOARD_SYNC).main()
+    f.notice(sync_label(f.live, row), message, state != "applied");
+    if row["current"] == true {
+        f.buttons(vec![
+            go(t("이 PC 동기화", "Sync this PC"), DASHBOARD_SYNC).main(),
+            go(t("강제 동기화…", "Force sync…"), MODEL_FORCE).danger(),
+        ]);
+    } else if let Some((address, report)) = checked {
+        if let Some(code) = report["sync_reason"].as_str() {
+            f.notice(
+                t("기기에서 마지막으로 확인한 결과", "Last device check"),
+                models::reason(code),
+                code != "applied",
+            );
+        }
+        f.buttons(vec![
+            btn(t("기기 열기", "Open device"), Tap::Device(address.clone())).main(),
+        ]);
     } else {
-        go(t("내 기기 목록", "My devices"), LOCAL).main()
-    }]);
+        f.buttons(vec![go(t("내 기기 목록", "My devices"), LOCAL).main()]);
+    }
 }
 fn progress(f: &mut Flow<'_>, step: u8, oauth: u8) {
     if oauth > 0 {

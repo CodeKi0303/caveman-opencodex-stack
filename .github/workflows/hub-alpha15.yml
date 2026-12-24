@@ -36,6 +36,19 @@ jobs:
             hub15-msvc-
       - name: Test Windows control panel and client
         run: cargo test --locked --release -p caveman-client -p caveman-windows
+      - name: Test native windows and all DPI levels in a temporary profile
+        shell: pwsh
+        run: |
+          $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "hub-test-$env:GITHUB_RUN_ID")
+          $env:CAVEMAN_UI_CHECK="empty-local-profile"
+          $env:CAVEMAN_CLIENT_HOME="$sandbox\client"
+          $env:CODEX_HOME="$sandbox\codex"
+          $env:CLAUDE_CONFIG_DIR="$sandbox\claude"
+          $env:CLAUDE_USER_DATA_DIR="$sandbox\desktop"
+          $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER="$sandbox\no-web-engine"
+          cargo test --locked --release -p caveman-windows --lib -- control::tests::native_control_room --ignored --exact --test-threads=1 --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Test-Path "$sandbox\client\active") -or (Test-Path "$sandbox\codex\auth.json")) { throw 'Unexpected profile writes' }
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -69,3 +82,16 @@ jobs:
           "$client" --version | grep -F '2.0.0-alpha.15'
           for arg in force check confirm; do "$client" sync-settings --help | grep -F -- "--$arg"; done
           ! "$client" sync-settings --force
+          mkdir hub-tools
+          curl -fsSL --retry 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.0.0-alpha.14/caveman-linux-x86_64.tar.gz" -o base.tar.gz
+          python3 scripts/v2/package-hub-linux.py --base base.tar.gz --client "$client" --output hub-tools/caveman-linux-x86_64.tar.gz --pin
+          cp crates/windows/src/bootstrap.rs hub-tools/
+          sha256sum hub-tools/*
+          CAVEMAN_TEST_CLIENT="$PWD/$client" python3 -B tests/v2/model_sync.py -v
+          python3 -B tests/v2/pc_model_sync.py -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-tools
+          path: hub-tools/
+          retention-days: 2
+          compression-level: 0

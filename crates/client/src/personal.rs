@@ -284,6 +284,16 @@ pub fn model_group(p: &Profile) -> Result<Value> {
             if let Some(reason) = check.reason {
                 d["state"] = json!(check.state);
                 d["reason"] = json!(reason);
+            } else if check.state == "waiting" {
+                d["state"] = json!("waiting");
+                d["reason"] = json!("waiting");
+            } else if d["state"] == "conflict"
+                || (d["state"] == "applied" && saved_fingerprint(p).as_ref().ok() != Some(&stamp))
+            {
+                // A prior report may predate an upgrade or a local change.
+                // Require a fresh report before claiming success.
+                d["state"] = json!("pending");
+                d["reason"] = json!("pending");
             }
         }
         if let Some(obj) = d.as_object_mut() {

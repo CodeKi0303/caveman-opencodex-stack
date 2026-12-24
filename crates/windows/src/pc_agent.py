@@ -191,7 +191,10 @@ def reconnect_plan(a,state):
     if not changes:changes.append("profile")
     # Bind consent to the old account, receipt and actual profile as well as
     # the requested destination. Never send credentials in a preflight.
-    spec=[kind,ACCOUNT.pw_name,state,profile,a["ip"],a["port"],a["auth"],a["fingerprint"],a["scope"]]
+    # A verified tool upgrade may happen between preflight and enrollment.
+    # Bind to the requested release digest throughout those two operations.
+    receipt=dict(state,client_sha=a.get("client_sha",state.get("client_sha")))
+    spec=[kind,ACCOUNT.pw_name,receipt,profile,a["ip"],a["port"],a["auth"],a["fingerprint"],a["scope"]]
     token=hashlib.sha256(json.dumps(spec,sort_keys=True).encode()).hexdigest()
     return dict(binding=kind,account=ACCOUNT.pw_name,token=token,local=state["local"],
                 changes=changes,previous=pin)
@@ -516,13 +519,42 @@ def refresh(state):
     need(n>0 and n==catalog_status(state),"catalog")
     return n
 
-def refresh_settings(state):
-    count=refresh(state)
-    if check_connection(state)["applied"]:
-        need(b"sync-settings" in proc(str(CLIENT),"--help").stdout,"client_update")
-        need(client("sync-settings",code="model_sync").get("state")=="applied","model_sync")
-        validate_codex(state)
-    return count
+def model_status(a,state):
+    # Only a managed client, with a current authenticated controller and the
+    # exact identity shown at confirmation, may overwrite managed fields.
+    op=a["op"]
+    force=op=="force-sync"
+    need(op in ("status","sync","force-sync") and state.get("device"),"not_linked")
+    verify_owner(a,state)
+    need(file_id(CLIENT)==state["client_sha"],"modified_client")
+    if state["client_sha"]!=a.get("client_sha"):
+        need(op=="status","client_update")
+        return {"sync_state":"unverified","sync_reason":"client_update"}
+    if force:
+        need(a.get("confirmed") is True and a.get("expected_device")==state["device"]
+             and state.get("scope")==a["scope"],"binding_changed")
+    if not check_connection(state)["applied"]:
+        if op=="sync":refresh(state)
+        need(not force,"not_linked")
+        return {"sync_state":"waiting","sync_reason":"waiting"}
+    if force:
+        need(bridge_alive(state),"bridge")
+        need(endpoint("127.0.0.1",state["local"],"/healthz").get("active_requests")==0,"busy_bridge")
+        # Local TOML can itself be the conflict; verify it after the write.
+        verify(state,settings=False)
+    flags={"status":["--check"],"sync":[],"force-sync":["--force","--confirm"]}[op]
+    data=client("sync-settings",*flags,code="model_sync")
+    status=data.get("state")
+    need(status in ("applied","conflict","waiting","unavailable","pending","error"),"model_sync")
+    reason=data.get("reason") or status
+    # No local values, credentials, paths or parser messages are sent to Hub.
+    allowed=("model","profile","profile_model","model_provider","profile_provider",
+             "model_catalog_json","profile_catalog","openai_base_url","compression",
+             "profile_compression","mcp_servers.caveman","managed_field","revision",
+             "active_changed","lock","journal","config_read","config_missing",
+             "config_parse","config_write","concurrent_edit","backup","unavailable",
+             "waiting","conflict","sync","applied","pending","catalog_write")
+    return {"sync_state":status,"sync_reason":reason if reason in allowed else "sync"}
 
 def probe_model(state,model,expected):
     need(file_id(CLIENT)==state["client_sha"]==expected,"client_update")
@@ -544,7 +576,7 @@ def validate_codex(state):
          and data.get("model_catalog_json")==str(STORE/("catalog-"+state["device"]+".json"))
          and data.get("mcp_servers",{}).get("caveman",{}).get("enabled")==True,"config")
 
-def verify(state):
+def verify(state,settings=True):
     need(bridge_alive(state),"bridge")
     try:
         info=endpoint("127.0.0.1",state["local"],"/v1/stack-info")
@@ -553,7 +585,7 @@ def verify(state):
     need(info.get("service")=="caveman-lan-gateway" and info.get("clientAuthMode")==state["auth"]
          and not info.get("maintenance") and len(models.get("models",models.get("data",[])))>0,"probe")
     need(check_connection(state)["applied"],"apply")
-    validate_codex(state)
+    if settings:validate_codex(state)
 
 def off(state):
     check_connection(state)
@@ -661,13 +693,13 @@ def install_client(a,state):
     need("cli_size" not in a,"payload")
     return configure_client(a,state,origin,sys.stdin.buffer.read(40*LIMIT+1))
 
-def approved_reconnect(a,state):
+def approved_reconnect(a,state,upgrading=False):
     # Recompute after acquiring the device lock, including on the second
     # SSH connection carrying a newly issued encrypted registration.
     plan=reconnect_plan(a,state)
     need(plan and plan["token"]==a.get("reconnect") and plan["binding"]==a.get("strategy")
          and a.get("recover") is True,"binding_changed")
-    need(file_id(CLIENT)==state["client_sha"]==a["client_sha"],"modified_client")
+    need(file_id(CLIENT)==state["client_sha"] and (upgrading or state["client_sha"]==a["client_sha"]),"modified_client")
     previous=client("status")
     need(previous["profile"]==state["device"] and previous["port"]==state["local"]
          and not previous["admin"] and service_owned(),"identity")
@@ -771,6 +803,21 @@ def configure_client(a,state,origin,archive):
     if CLIENT.exists():
         need(file_id(CLIENT)==state.get("client_sha"),"modified_client")
     if "reconnect" in a:
+        # Keep the original registration intact when upgrading an Alpha.14
+        # device whose connection record also needs repair.
+        if state.get("client_sha")!=a["client_sha"]:
+            need(state.get("client_sha")=="f75ffbd56d9b9fdfd0ce70c1cc2f230bb8607c377c191c2ce761ad805cfffccc","client_update")
+            approved_reconnect(a,state,upgrading=True)
+            running=check_unit()!=0
+            atomic(CLIENT,exe,0o700)
+            state["client_sha"]=a["client_sha"]
+            save(state)
+            if running:
+                system("restart",UNIT)
+                for _ in range(40):
+                    if bridge_alive(state):break
+                    time.sleep(.25)
+                need(bridge_alive(state),"bridge")
         if a.get("strategy")=="replace":
             approved_reconnect(a,state)
             # No change yet. Ask Windows for an encrypted registration.
@@ -796,6 +843,10 @@ def configure_client(a,state,origin,archive):
             if bridge_alive(state):break
             time.sleep(.25)
         need(bridge_alive(state),"bridge")
+        if check_connection(state)["applied"]:
+            # An already connected device may be upgrading to fix a local
+            # settings conflict. Upgrade the tool without editing that file.
+            return summary(state,model_status(dict(a,op="status"),state))
     if state.get("device"):on(state)
 
 def enroll(a,state):
@@ -983,13 +1034,15 @@ def cli_status(state):
     except (Problem,OSError,ValueError,subprocess.TimeoutExpired):
         return {"cli_state":"unavailable"}
 
-def summary(state):
+def summary(state,diagnostic=None):
     configured=bool(state.get("device"))
     result={"configured":configured,"local":state.get("local",0),"version":"","models":0,"applied":False,
             "running":False,"restored":False,"verified":False,"account":ACCOUNT.pw_name}
     if configured:
         need(file_id(CLIENT)==state["client_sha"],"modified_client")
         data=check_connection(state)
+        result["device"]=name(state["device"])
+        if diagnostic:result.update(diagnostic)
         applied=bool(data["applied"])
         running=bridge_alive(state)
         if applied and state.get("requested") and not running:
@@ -999,7 +1052,7 @@ def summary(state):
                 if running:break
         result.update({"models":catalog_status(state),"applied":applied,"running":running,"compression":data["compression"],
             "restored":not applied and file_id(CFG)==state.get("baseline")})
-        if applied and running:
+        if applied and running and (not diagnostic or diagnostic.get("sync_state") not in ("conflict","error","unverified")):
             verify(state)
             need(endpoint("127.0.0.1",state["local"],"/healthz").get("compression")==data["compression"],"bridge")
             result["verified"]=True
@@ -1024,6 +1077,7 @@ def dispatch():
         user_binding(a,read_json(legacy_home/"profiles"/(active+".json")))
         # Keep managing older manual installs without taking over their service.
         if op=="install":raise Problem("other_profile")
+        if op=="force-sync":raise Problem("other_profile")
         if op in ("status","on","off","sync"):
             args={"status":["status"],"on":["apply","--codex-only"],"off":["restore"],"sync":["sync"]}[op]
             legacy=HOME/".local/bin/caveman-client"
@@ -1053,16 +1107,19 @@ def dispatch():
         return install_client(a,state)
     verify_owner(a,state)
     if op=="cli-login":return device_login(state)
-    if op=="install":install_client(a,state)
+    if op=="install":
+        upgraded=install_client(a,state)
+        if upgraded:return upgraded
     elif op=="enroll":enroll(a,state)
     elif op=="update":update_codex(a,state)
+    elif op in ("sync","force-sync") or (op=="status" and state.get("device") and a.get("client_sha")):
+        return summary(state,model_status(a,state))
     elif op=="status":pass
-    elif op in ("on","off","sync","compress","direct","probe"):
+    elif op in ("on","off","compress","direct","probe"):
         need(state.get("device"),"not_linked")
         need(file_id(CLIENT)==state["client_sha"],"modified_client")
         if op=="on":on(state)
         if op=="off":off(state)
-        if op=="sync":refresh_settings(state)
         if op=="probe":return probe_model(state,a.get("model"),a.get("client_sha"))
         if op in ("compress","direct"):compression(state,op=="compress")
     else:raise Problem("action")

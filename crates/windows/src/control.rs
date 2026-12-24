@@ -65,6 +65,8 @@ const SCAN: i32 = 301;
 const PC_TARGET: i32 = 302;
 const PC_STATUS: i32 = 303;
 const PC_SYNC: i32 = 304;
+const PC_FORCE: i32 = 597;
+const MODEL_FORCE: i32 = 598;
 const PC_VERSION: i32 = 305;
 const PC_INSTALL: i32 = 306;
 const PC_UPDATE: i32 = 307;
@@ -1178,30 +1180,7 @@ fn action(h: HWND, id: i32) -> Result<()> {
             let owner = h as usize;
             job(h, move || oauth::windows_login(owner));
         }
-        DASHBOARD_SYNC => job(h, || {
-            let p = client::load()?;
-            if !client::is_applied()? {
-                let n = client::sync(&p)?;
-                return Ok(format!(
-                    "{} {n} · {}",
-                    t("모델", "Models"),
-                    t(
-                        "목록만 갱신됨 · Codex 연결 전",
-                        "Catalog only · Codex not connected"
-                    )
-                ));
-            }
-            let result = client::sync_now(&p).context(t(
-                "설정 동기화에 실패했습니다. Pod 연결을 확인하세요.",
-                "Check Pod connectivity.",
-            ))?;
-            ensure!(result == "applied", "{}", models::state(result));
-            Ok(t(
-                "설정과 목록을 확인했습니다. 새 Codex 세션에서 사용하세요.",
-                "Settings and catalog verified. Use a new Codex session.",
-            )
-            .into())
-        }),
+        DASHBOARD_SYNC | MODEL_FORCE => models::sync_device(h, id == MODEL_FORCE)?,
         APPLY_CODEX => task(
             h,
             t("Codex에 연결 중입니다.", "Connecting Codex."),
@@ -1225,7 +1204,7 @@ fn action(h: HWND, id: i32) -> Result<()> {
         | BACK_ACCESS | DOWNLOAD | ISSUE_MORE | TO_DELETE | DELETE_CANCEL | DELETE_CONFIRM => {
             setup::handle(h, id)?
         }
-        SCAN..=PC_DIRECT | PC_PROBE | PC_LOGIN => pc::action(h, id)?,
+        SCAN..=PC_DIRECT | PC_PROBE | PC_LOGIN | PC_FORCE => pc::action(h, id)?,
         RELEASES => open_browser(
             h,
             "https://github.com/CodeKi0303/caveman-opencodex-stack/releases",

@@ -1,4 +1,4 @@
-"""Build a full Hub ZIP or just the upgrade for an Alpha.13 folder."""
+"""Build a full Hub ZIP or just the upgrade for an Alpha.14 folder."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -10,11 +10,12 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
 ROOT = Path(__file__).resolve().parents[2]
 tools = runpy.run_path(str(Path(__file__).with_name("package-quick-setup.py")))
+linux = runpy.run_path(str(Path(__file__).with_name("package-hub-linux.py")))
 digest, hashes = (tools[k] for k in ("digest", "hashes"))
 require, safe_name = tools["require"], tools["safe_name"]
-PREVIOUS = "4012554d15ee5db43d37ddce668347e880e6ea5c397286ad76dc10a8cf0690b7"
-TAG = "2.0.0-alpha.14"
-PREFIX = "CaveCodex-Hub-Alpha14"
+PREVIOUS = "c7a73bfeb6d9586082c991fdf38153d8bbf1c4036a91a9a05ffc8832f0e0bd8f"
+TAG = "2.0.0-alpha.15"
+PREFIX = "CaveCodex-Hub-Alpha15"
 NAME = "CaveCodex Hub.exe"
 GUIDE = "docs/CAVECODEX-HUB.ko.md"
 
@@ -35,11 +36,11 @@ def include_file(archive, name, source):
 
 def build(inputs):
     if not inputs.pod_patch:
-        require(inputs.base and digest(inputs.base) == PREVIOUS, "Use the published Alpha.13 Windows ZIP")
+        require(inputs.base and digest(inputs.base) == PREVIOUS, "Use the published Alpha.14 Windows ZIP")
     out = inputs.output.resolve(strict=True)
     folder = out / (PREFIX + "-Windows")
     full = out / "caveman-windows-x86_64.zip"
-    patch = out / "caveman-windows-alpha13-patch.zip"
+    patch = out / "caveman-windows-alpha14-patch.zip"
     sums = out / (PREFIX + "-SHA256SUMS.txt")
     for item in (folder, full, patch, sums):
         require(not item.exists() and not item.is_symlink(), "Use a new destination")
@@ -68,7 +69,12 @@ def build(inputs):
     require(digest(inputs.linux) == pins["SHA256"], "Rebuild with package-hub-linux.py --pin")
     with tarfile.open(inputs.linux) as tar:
         for name, key in (("bin/cavectl", "CAVECTL_SHA256"), ("bin/caveman-client", "ISSUER_SHA256")):
-            require(sha256(tar.extractfile(name).read()).hexdigest() == pins[key], name)
+            payload = tar.extractfile(name).read()
+            require(sha256(payload).hexdigest() == pins[key], name)
+            if name == "bin/caveman-client":
+                linux["verify_client"](payload)
+            else:
+                require(pins[key] == linux["CONTROLLER"], "Unexpected controller change")
     for pin in (tools["IMAGE_SHA"], *pins.values(), *tools["CLI"].values()):
         require(pin.encode() in gui, "Missing package pin")
     require(b"--latest" in gui and b"--check" in gui and "npm 최신".encode() in gui,
@@ -96,7 +102,7 @@ def build(inputs):
     with ZipFile(inputs.base) as base:
         prior = hashes(base)
         require(prior["server.oci.tar"] == tools["IMAGE_SHA"] and
-                prior[tools["LINUX"]] == "1f95dae263cc54964dfc4b7c3fe5b804ad76d879f4f3a299b04f91ff908dca19", "Unexpected server files")
+                prior[tools["LINUX"]] == linux["PREVIOUS"], "Unexpected server files")
         require(all(prior[k] == v for k, v in tools["CLI"].items()), "Unexpected platform archives")
         expected = prior | {n: sha256(b).hexdigest() for n, b in files.items()}
         folder.mkdir()
@@ -137,7 +143,7 @@ def build(inputs):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pod-patch", action="store_true", help="Ship changed files for Alpha.13")
+    parser.add_argument("--pod-patch", action="store_true", help="Ship changed files for Alpha.14")
     parser.add_argument("--base", type=Path)
     for option in ("bin", "linux", "output"):
         parser.add_argument("--" + option, type=Path, required=True)

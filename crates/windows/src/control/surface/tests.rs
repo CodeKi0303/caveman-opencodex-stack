@@ -573,7 +573,8 @@ pub(in crate::control) fn integration(h: HWND) -> Result<()> {
         Some(models::fixture_group(
             json!({"preference":{"model":"test/model","automatic":true,"revision":1},
         "models":[{"slug":"test/model","context":872000,"effectivePercent":95,"autoCompact":784800,"reasoning":"low"}],
-        "devices":[{"device":"fixture-pc","current":true,"state":"applied","revision":1}]}),
+        "devices":[{"device":"fixture-pc","current":true,"state":"conflict","reason":"model_catalog_json","revision":1},
+                    {"device":"fixture-remote","current":false,"state":"conflict","revision":1}]}),
         )),
     );
     push(h, true);
@@ -621,6 +622,11 @@ pub(in crate::control) fn integration(h: HWND) -> Result<()> {
     press(Tap::Run(DELETE_CANCEL));
     assert_eq!(page(), PODS);
     assert!(text(h, DELETE_NAME).is_empty());
+    assert!(actions::permitted(MODEL_EDITOR, MODEL_FORCE));
+    assert!(actions::permitted(APPS, MODEL_FORCE));
+    assert!(actions::permitted(CLIENTS, PC_FORCE));
+    assert!(!actions::permitted(CLIENTS, MODEL_FORCE));
+    assert!(!actions::permitted(MODEL_EDITOR, PC_FORCE));
     assert!(!actions::permitted(DASH, DELETE_CONFIRM));
     assert!(!actions::permitted(CLIENTS, OUT_AUTO));
     assert!(!actions::permitted(CONNECT, PC_JOIN));
@@ -661,6 +667,7 @@ pub(in crate::control) fn integration(h: HWND) -> Result<()> {
         (MODEL_EDITOR, Main),
         (MODEL_EDITOR, Models),
         (MODEL_EDITOR, Sync(0)),
+        (MODEL_EDITOR, Sync(1)),
         (DASH, Details),
     ];
     let catalog: Vec<_> = (1..=310)
@@ -706,7 +713,8 @@ pub(in crate::control) fn integration(h: HWND) -> Result<()> {
                         Some(models::fixture_group(
                             json!({"preference":{"model":"test/model","automatic":true,"revision":1},
                     "models":[{"slug":"test/model","context":872000,"effectivePercent":95,"autoCompact":784800,"reasoning":"low"}],
-                    "devices":[{"device":"fixture-pc","current":true,"state":"applied","revision":1}]}),
+                    "devices":[{"device":"fixture-pc","current":true,"state":"conflict","reason":"model_catalog_json","revision":1},
+                    {"device":"fixture-remote","current":false,"state":"conflict","revision":1}]}),
                         )),
                     );
                 }

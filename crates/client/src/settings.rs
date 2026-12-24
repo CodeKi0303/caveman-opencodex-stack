@@ -167,8 +167,17 @@ fn put(t: &mut Item, keys: &[String], v: Option<Item>) -> Result<()> {
         target = tab.get_mut(k).context("Invalid TOML")?;
     }
     let tab = target.as_table_like_mut().context("Expected a table")?;
-    if let Some(value) = v {
-        tab.insert(last, value);
+    if let Some(mut value) = v {
+        if let Some(existing) = tab.get_mut(last)
+            && let (Some(old), Some(new)) = (existing.as_value(), value.as_value_mut())
+        {
+            // Replacing the key would strip leading comments. Also keep
+            // the current value's spacing and trailing end-of-line comment.
+            *new.decor_mut() = old.decor().clone();
+            *existing = value;
+        } else {
+            tab.insert(last, value);
+        }
     } else {
         tab.remove(last);
     }
@@ -662,7 +671,12 @@ fn plan_model(
         equal_item(shadow.get("profile"), now.get("profile")),
         SyncIssue("profile")
     );
-    let keys = model_keys(&shadow);
+    let mut keys = model_keys(&shadow);
+    // With no Hub override there is no model to revert unless a previous
+    // sync took ownership of the key. A device can keep its own default.
+    if model.is_none() {
+        keys.retain(|path| c.keys.contains(path));
+    }
     for path in &c.keys {
         if managed_equal(&shadow, &now, path) {
             continue;
@@ -797,6 +811,13 @@ fn apply_model(p: &Profile, revision: u64, model: Option<&str>, mode: SyncMode) 
         );
         if live != next {
             write(&path, Some(&next)).context(SyncIssue("config_write"))?;
+            ensure!(
+                contents(&path)
+                    .context(SyncIssue("config_read"))?
+                    .as_deref()
+                    == Some(next.as_str()),
+                SyncIssue("concurrent_edit")
+            );
         }
         recover(&mut changes[i], &next);
         write_journal(&changes).context(SyncIssue("journal"))?;
@@ -929,102 +950,165 @@ mod tests {
     }
     #[test]
     fn model_formatting_does_not_trigger_conflict_or_lose_comments() -> Result<()> {
-        let d=tempfile::tempdir()?;
-        let mut c=codex(&fixture(),d.path().join("config.toml"),d.path())?;
-        let initial=c.after.clone();
-        let applied=plan_model(&mut c,&initial,1,Some("lab/code"))?.unwrap();
-        recover(&mut c,&applied);
-        let formatted=applied.replace("model = \"lab/code\"","model='lab/code' # keep")
-            .replace("model_provider = \"openai\"","model_provider='openai' # chosen")
-            .replace("enabled = true","enabled=true  # note");
-        assert_ne!(applied,formatted);
-        assert!(plan_model(&mut c,&formatted,1,Some("lab/code"))?.is_none());
-        let next=plan_model(&mut c,&formatted,2,Some("lab/code"))?.unwrap();
-        assert_eq!(next,formatted);
-        recover(&mut c,&next);
-        assert!(restored(&c,Some(&next))?.unwrap_or_default().trim().is_empty());
+        let d = tempfile::tempdir()?;
+        let mut c = codex(&fixture(), d.path().join("config.toml"), d.path())?;
+        let initial = c.after.clone();
+        let applied = plan_model(&mut c, &initial, 1, Some("lab/code"))?.unwrap();
+        recover(&mut c, &applied);
+        let formatted = applied
+            .replace("model = \"lab/code\"", "model='lab/code' # keep")
+            .replace(
+                "model_provider = \"openai\"",
+                "model_provider='openai' # chosen",
+            )
+            .replace("enabled = true", "enabled=true  # note");
+        assert_ne!(applied, formatted);
+        assert!(plan_model(&mut c, &formatted, 1, Some("lab/code"))?.is_none());
+        let next = plan_model(&mut c, &formatted, 2, Some("lab/code"))?.unwrap();
+        assert_eq!(next, formatted);
+        recover(&mut c, &next);
+        let after_restore = toml(&restored(&c, Some(&next))?.unwrap_or_default())?;
+        assert!(
+            c.keys
+                .iter()
+                .all(|path| get(after_restore.as_item(), path).is_none())
+        );
+        Ok(())
+    }
+    #[test]
+    fn preserve_comments_when_changing_and_resetting_model() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let original = "# user settings\nmodel='fixture' # keep this\n";
+        fs::write(&path, original)?;
+        let mut c = codex(&fixture(), path, dir.path())?;
+        let initial = c.after.clone();
+        let synced = plan_model(&mut c, &initial, 1, Some("lab/code"))?.unwrap();
+        assert!(synced.starts_with("# user settings\nmodel=\"lab/code\" # keep this\n"));
+        recover(&mut c, &synced);
+        let reset = super::plan_model(&mut c, &synced, 2, None, SyncMode::Force)?.unwrap();
+        assert!(reset.starts_with(original));
+        recover(&mut c, &reset);
+        assert_eq!(restored(&c, Some(&reset))?.as_deref(), Some(original));
         Ok(())
     }
     #[test]
     fn force_reconciles_fields_at_same_revision_preserving_local_extras() -> Result<()> {
-        let d=tempfile::tempdir()?;
-        let path=d.path().join("config.toml");
-        fs::write(&path,"profile='work'\nmodel='old'\n[profiles.work]\nmodel='prior'\n[profiles.spare]\nmodel='keep'\n")?;
-        let p=fixture();
-        let mut c=codex(&p,path,d.path())?;
-        let initial=c.after.clone();
-        let first=plan_model(&mut c,&initial,9,Some("lab/code"))?.unwrap();
-        recover(&mut c,&first);
-        let drift=first.replace("lab/code","edited")
-            .replace("18788","19876")
-            .replace(&p.local_key,"different-token")
-            .replace("[mcp_servers.caveman]","[mcp_servers.caveman]\ntimeout=90")
-            .replace("[mcp_servers.caveman.http_headers]","[mcp_servers.caveman.http_headers]\ncustom='preserve'");
-        let e=plan_model(&mut c,&drift,9,Some("lab/code")).unwrap_err();
-        assert_eq!(e.downcast_ref::<SyncIssue>().unwrap().0,"openai_base_url");
-        let fixed=super::plan_model(&mut c,&drift,9,Some("lab/code"),SyncMode::Force)?.unwrap();
-        recover(&mut c,&fixed);
-        assert!(plan_model(&mut c,&fixed,9,Some("lab/code"))?.is_none());
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("config.toml");
+        fs::write(
+            &path,
+            "profile='work'\nmodel='old'\n[profiles.work]\nmodel='prior'\n[profiles.spare]\nmodel='keep'\n",
+        )?;
+        let p = fixture();
+        let mut c = codex(&p, path, d.path())?;
+        let initial = c.after.clone();
+        let first = plan_model(&mut c, &initial, 9, Some("lab/code"))?.unwrap();
+        recover(&mut c, &first);
+        let drift = first
+            .replace("lab/code", "edited")
+            .replace("18788", "19876")
+            .replace(&p.local_key, "different-token")
+            .replace("[mcp_servers.caveman]", "[mcp_servers.caveman]\ntimeout=90")
+            .replace(
+                "[mcp_servers.caveman.http_headers]",
+                "[mcp_servers.caveman.http_headers]\ncustom='preserve'",
+            );
+        let e = plan_model(&mut c, &drift, 9, Some("lab/code")).unwrap_err();
+        assert_eq!(e.downcast_ref::<SyncIssue>().unwrap().0, "openai_base_url");
+        let fixed =
+            super::plan_model(&mut c, &drift, 9, Some("lab/code"), SyncMode::Force)?.unwrap();
+        recover(&mut c, &fixed);
+        assert!(plan_model(&mut c, &fixed, 9, Some("lab/code"))?.is_none());
         assert!(!fixed.contains("different-token") && !fixed.contains("19876"));
-        let parsed=toml(&fixed)?;
-        assert_eq!(parsed["model"].as_str(),Some("lab/code"));
-        assert_eq!(parsed["profiles"]["work"]["model"].as_str(),Some("lab/code"));
-        assert_eq!(parsed["profiles"]["spare"]["model"].as_str(),Some("keep"));
-        assert_eq!(parsed["mcp_servers"]["caveman"]["timeout"].as_integer(),Some(90));
-        assert_eq!(parsed["mcp_servers"]["caveman"]["http_headers"]["custom"].as_str(),Some("preserve"));
-        let reset=super::plan_model(&mut c,&fixed,0,None,SyncMode::Force)?.unwrap();
-        recover(&mut c,&reset);
-        assert_eq!(c.revision,0);
-        let parsed=toml(&reset)?;
-        assert_eq!(parsed["model"].as_str(),Some("old"));
-        assert_eq!(parsed["profiles"]["work"]["model"].as_str(),Some("prior"));
-        let original=restored(&c,Some(&reset))?.unwrap();
+        let parsed = toml(&fixed)?;
+        assert_eq!(parsed["model"].as_str(), Some("lab/code"));
+        assert_eq!(
+            parsed["profiles"]["work"]["model"].as_str(),
+            Some("lab/code")
+        );
+        assert_eq!(parsed["profiles"]["spare"]["model"].as_str(), Some("keep"));
+        assert_eq!(
+            parsed["mcp_servers"]["caveman"]["timeout"].as_integer(),
+            Some(90)
+        );
+        assert_eq!(
+            parsed["mcp_servers"]["caveman"]["http_headers"]["custom"].as_str(),
+            Some("preserve")
+        );
+        let reset = super::plan_model(&mut c, &fixed, 0, None, SyncMode::Force)?.unwrap();
+        recover(&mut c, &reset);
+        assert_eq!(c.revision, 0);
+        let parsed = toml(&reset)?;
+        assert_eq!(parsed["model"].as_str(), Some("old"));
+        assert_eq!(parsed["profiles"]["work"]["model"].as_str(), Some("prior"));
+        let original = restored(&c, Some(&reset))?.unwrap();
         assert!(original.contains("preserve") && !original.contains(&p.local_key));
         Ok(())
     }
     #[test]
     fn report_only_safe_codes_and_refuse_bad_input_even_for_force() -> Result<()> {
-        let d=tempfile::tempdir()?;
-        let mut c=codex(&fixture(),d.path().join("config.toml"),d.path())?;
-        let owner=c.after.clone();
-        for (file,reason) in [
-            (format!("profile='private-name'\n{owner}"),"profile"),
-            ("model = [".to_string(),"config_parse")
+        let d = tempfile::tempdir()?;
+        let mut c = codex(&fixture(), d.path().join("config.toml"), d.path())?;
+        let owner = c.after.clone();
+        for (file, reason) in [
+            (format!("profile='private-name'\n{owner}"), "profile"),
+            ("model = [".to_string(), "config_parse"),
         ] {
-            for mode in [SyncMode::Check,SyncMode::Normal,SyncMode::Force] {
-                let e=super::plan_model(&mut c,&file,1,Some("lab/code"),mode).unwrap_err();
-                assert_eq!(e.downcast_ref::<SyncIssue>().unwrap().0,reason);
+            for mode in [SyncMode::Check, SyncMode::Normal, SyncMode::Force] {
+                let e = super::plan_model(&mut c, &file, 1, Some("lab/code"), mode).unwrap_err();
+                assert_eq!(e.downcast_ref::<SyncIssue>().unwrap().0, reason);
                 assert!(!e.to_string().contains("private-name"));
                 assert!(c.pending.is_none());
             }
         }
-        let file=format!("model='private-name'\n{owner}");
-        let e=super::plan_model(&mut c,&file,0,None,SyncMode::Check).unwrap_err();
-        assert_eq!(e.downcast_ref::<SyncIssue>().unwrap().0,"model");
-        let fixed=super::plan_model(&mut c,&file,0,None,SyncMode::Force)?.unwrap();
-        assert!(toml(&fixed)?.get("model").is_none());
+        let file = format!("model='private-name'\n{owner}");
+        let e = super::plan_model(&mut c, &file, 1, Some("lab/code"), SyncMode::Check).unwrap_err();
+        assert_eq!(e.downcast_ref::<SyncIssue>().unwrap().0, "model");
+        Ok(())
+    }
+    #[test]
+    fn untracked_device_defaults_survive_an_empty_server_choice() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut c = codex(&fixture(), d.path().join("config.toml"), d.path())?;
+        let file = format!("model='private-name'\n{}", c.after);
+        assert!(super::plan_model(&mut c, &file, 0, None, SyncMode::Check)?.is_none());
+        let next = plan_model(&mut c, &file, 1, None)?.unwrap();
+        assert_eq!(next, file);
+        recover(&mut c, &next);
+        let fixed = super::plan_model(&mut c, &file, 1, None, SyncMode::Force)?.unwrap();
+        assert_eq!(fixed, file);
         Ok(())
     }
     #[test]
     fn backups_keep_both_original_files_private_and_do_not_overwrite() -> Result<()> {
-        let d=tempfile::tempdir()?;
-        fs::write(d.path().join("managed.json"),"[]\n")?;
-        for _ in 0..2 { backup_model(d.path(),"model='old'\n")?; }
-        let mut count=0;
+        let d = tempfile::tempdir()?;
+        fs::write(d.path().join("managed.json"), "[]\n")?;
+        for _ in 0..2 {
+            backup_model(d.path(), "model='old'\n")?;
+        }
+        let mut count = 0;
         for item in fs::read_dir(d.path().join("sync-backups"))? {
-            let path=item?.path();
-            assert_eq!(fs::read_to_string(path.join("config.toml"))?,"model='old'\n");
-            assert_eq!(fs::read_to_string(path.join("managed.json"))?,"[]\n");
+            let path = item?.path();
+            assert_eq!(
+                fs::read_to_string(path.join("config.toml"))?,
+                "model='old'\n"
+            );
+            assert_eq!(fs::read_to_string(path.join("managed.json"))?, "[]\n");
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                for file in [path.clone(),path.join("config.toml"),path.join("managed.json")] {
-                    assert_eq!(fs::metadata(file)?.permissions().mode()&0o077,0);
+                for file in [
+                    path.clone(),
+                    path.join("config.toml"),
+                    path.join("managed.json"),
+                ] {
+                    assert_eq!(fs::metadata(file)?.permissions().mode() & 0o077, 0);
                 }
             }
-            count+=1;
+            count += 1;
         }
-        assert_eq!(count,2);
+        assert_eq!(count, 2);
         Ok(())
     }
     #[test]

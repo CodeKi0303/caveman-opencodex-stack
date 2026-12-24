@@ -28,6 +28,12 @@ impl Target {
             Self::Ssh(s) => format!("SSH · {s}"),
         }
     }
+    fn address(&self) -> String {
+        match self {
+            Self::Wsl(_) => self.title(),
+            Self::Ssh(host) => host.clone(),
+        }
+    }
     fn bind(&self) -> Result<Command> {
         match self {
             Self::Wsl(name) => {
@@ -189,8 +195,8 @@ pub(super) fn reason(code: &str) -> &'static str {
             "Refresh this device with Install and link first. Its registration is retained.",
         ),
         "model_sync" => t(
-            "기기의 모델 설정이 충돌하거나 선택한 모델을 사용할 수 없습니다. 직접 수정한 값은 유지했습니다.",
-            "Model unavailable or locally edited. Manual values were preserved.",
+            "기기의 동기화 결과를 확인할 수 없습니다. 기기 설정에서 연결 도구 버전과 Pod 접속을 확인하세요.",
+            "Cannot verify sync. Check the device client version and Pod connection.",
         ),
         "platform" => t(
             "Linux x86-64와 Python 3.11 이상이 필요합니다.",
@@ -327,6 +333,7 @@ enum Task {
     Install,
     Status,
     Sync,
+    Force,
     On,
     Off,
     Update,
@@ -341,6 +348,7 @@ impl Task {
             Self::Install => "install",
             Self::Status => "status",
             Self::Sync => "sync",
+            Self::Force => "force-sync",
             Self::On => "on",
             Self::Off => "off",
             Self::Update => "update",
@@ -789,9 +797,23 @@ fn perform(
     );
     let mut q = context_for(&p, &scope)?;
     q["op"] = json!(task.name());
-    if task == Task::Probe {
-        q["model"] = json!(requested);
+    if matches!(task, Task::Probe | Task::Status | Task::Sync | Task::Force) {
         q["client_sha"] = json!(bootstrap::client_pins().1);
+    }
+    if task == Task::Force {
+        ensure!(
+            admin::device_id(requested)
+                && scope.devices.iter().any(|v| v == requested)
+                && reports(&p)
+                    .get(&target.address())
+                    .is_some_and(|v| v["device"] == requested),
+            "{}",
+            reason("binding_changed")
+        );
+        q["expected_device"] = json!(requested);
+        q["confirmed"] = json!(true);
+    } else if task == Task::Probe {
+        q["model"] = json!(requested);
     } else {
         q["version"] = json!(requested);
     }
@@ -827,6 +849,22 @@ fn perform(
     } else {
         target.call(&q, None)?
     };
+    if task == Task::Force {
+        ensure!(
+            reply["device"] == requested,
+            "{}",
+            reason("binding_changed")
+        );
+    }
+    if reply["sync_reason"].is_string() && reply["sync_state"] != "applied" {
+        // Keep safe reason codes on the individual device row even on failure.
+        remember(&p, target, &reply)?;
+        let note = diagnostics(&reply);
+        if task == Task::Status || task == Task::Install {
+            return Ok(format!("{}\r\n{note}", target.title()));
+        }
+        anyhow::bail!("{note}");
+    }
     let reused = reply["reused"] == true;
     let mut summary = render(target, task, &reply)?;
     if task == Task::Install && reply["cli_state"] == "missing" {
@@ -896,10 +934,7 @@ fn perform(
 }
 fn remember(p: &client::Profile, target: &Target, reply: &Value) -> Result<()> {
     if reply["configured"] == true || reply.get("legacy").is_some() {
-        let address = match target {
-            Target::Wsl(_) => target.title(),
-            Target::Ssh(host) => host.clone(),
-        };
+        let address = target.address();
         client::remote_pc::remember(p, address.clone())?;
         let mut cached = reports(p);
         if reply["configured"] == true {
@@ -931,6 +966,18 @@ fn remember(p: &client::Profile, target: &Target, reply: &Value) -> Result<()> {
                 "external_cli".to_owned(),
                 json!(reply["cli_state"] == "external"),
             );
+            if let Some(device) = reply["device"].as_str().filter(|v| admin::device_id(v)) {
+                state.insert("device".into(), json!(device));
+                for key in ["sync_reason", "sync_state"] {
+                    if let Some(value) = reply[key].as_str().filter(|v| {
+                        v.len() <= 40
+                            && v.bytes()
+                                .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'.')
+                    }) {
+                        state.insert(key.into(), json!(value));
+                    }
+                }
+            }
             cached.insert(address, Value::Object(state));
         } else {
             cached.remove(&address);
@@ -952,6 +999,7 @@ fn op(id: i32) -> Option<Task> {
         PC_LOGIN => Task::Login,
         PC_STATUS => Task::Status,
         PC_SYNC => Task::Sync,
+        PC_FORCE => Task::Force,
         PC_PROBE => Task::Probe,
         PC_APPLY => Task::On,
         PC_RESTORE => Task::Off,
@@ -960,6 +1008,15 @@ fn op(id: i32) -> Option<Task> {
         PC_DIRECT => Task::Direct,
         _ => return None,
     })
+}
+fn diagnostics(reply: &Value) -> String {
+    let code = reply["sync_reason"].as_str().unwrap_or("sync");
+    let reason = if code == "client_update" {
+        reason("client_update")
+    } else {
+        models::reason(code)
+    };
+    format!("{} · {reason}", t("모델 동기화", "Model sync"))
 }
 fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
     if let Some(legacy) = reply.get("legacy") {
@@ -991,7 +1048,7 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
     let header = format!("{}  ·  {account}", target.title());
     if reply["configured"] != true {
         ensure!(
-            !matches!(action, Task::Install | Task::On),
+            !matches!(action, Task::Install | Task::On | Task::Force),
             "{}",
             reason("not_linked")
         );
@@ -1012,6 +1069,13 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
         .filter(|n| (19000..20000).contains(n))
         .context("Invalid bridge port")?;
     let ok = reply["verified"] == true && reply["applied"] == true && reply["running"] == true;
+    if action == Task::Force {
+        ensure!(
+            ok && reply["sync_state"] == "applied",
+            "{}",
+            reason("model_sync")
+        );
+    }
     if action == Task::Probe {
         ensure!(
             ok && reply["response"] == true && reply["provider"] == "openai",
@@ -1053,12 +1117,18 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
     } else {
         t("압축 꺼짐", "Compression off")
     };
+    let details = if action == Task::Status && reply["sync_state"] == "applied" {
+        format!("\r\n{}", diagnostics(reply))
+    } else {
+        String::new()
+    };
     let action = match action {
         Task::Login => t("기기 Codex CLI 로그인 확인", "Device Codex CLI signed in"),
         Task::Probe => t("Codex 응답 정상 · openai", "Codex verified · openai"),
         Task::Install => t("기기 등록 및 설정 완료", "Device registered and configured"),
         Task::Status => t("상태 확인", "Status"),
         Task::Sync => t("카탈로그 동기화 완료", "Catalog synced"),
+        Task::Force => t("모델 강제 동기화 완료", "Model force sync verified"),
         Task::Update => t("Codex 버전 적용 완료", "Codex version verified"),
         Task::On => t("Codex 연결 완료", "Codex connected"),
         Task::Off => t("Codex 연결 해제", "Codex disconnected"),
@@ -1078,7 +1148,7 @@ fn render(target: &Target, action: Task, reply: &Value) -> Result<String> {
         )
     };
     Ok(format!(
-        "{header}    ·    {action}\r\nCaveman {state}    ·    Codex {cli}    ·    {n} {}    ·    {mode}",
+        "{header}    ·    {action}\r\nCaveman {state}    ·    Codex {cli}    ·    {n} {}    ·    {mode}{details}",
         t("개 모델", "models")
     ))
 }
@@ -1118,6 +1188,19 @@ fn run_form(h: HWND, id: i32, approve: impl FnOnce(&str) -> bool) -> Result<()> 
         "Import a personal device profile under Connection first.",
     ))?;
     let title = target.title();
+    let version = if task == Task::Force {
+        reports(&profile)
+            .get(&target.address())
+            .and_then(|r| r["device"].as_str())
+            .filter(|v| admin::device_id(v))
+            .context(t(
+                "이 기기의 ‘상태 확인’을 먼저 실행하세요.",
+                "Check this device’s status first.",
+            ))?
+            .to_owned()
+    } else {
+        version
+    };
     let ver = if version.is_empty() && task == Task::Install {
         t(
             "기존 CLI 유지 · 없으면 동봉 버전 설치 시도",
@@ -1130,6 +1213,9 @@ fn run_form(h: HWND, id: i32, approve: impl FnOnce(&str) -> bool) -> Result<()> 
     };
     if !matches!(task, Task::Status | Task::Sync | Task::Login) {
         let what = match task {
+            Task::Force => format!("{}\n{}\n\n{}",profile.url,version,
+                t("이 기기만 모델 설정을 강제 동기화할까요? 기기에서 현재 설정을 백업한 뒤 Pod의 기본 모델과 Hub가 관리하는 연결 설정을 다시 적용합니다. 해당 항목의 직접 수정 내용은 덮어쓸 수 있습니다. 다른 기기와 Pod 설정은 변경하지 않습니다.",
+                  "Force sync only this device? After a local backup, apply the Pod default model and Hub-managed connection settings. Local changes to those fields can be overwritten. Other devices and Pod settings are unchanged.")),
             Task::Probe=>format!("{}\n{}  ·  openai  ·  {version}\n{}",profile.url,
                 if profile.mode=="forward"{t("이 기기의 인증 정보를 Pod에 전달합니다.","Forward this device's credentials to the Pod.")}
                 else{t("Pod 인증 사용","Pod authentication")},
@@ -1230,6 +1316,21 @@ mod tests {
         }
     }
     #[test]
+    fn force_requires_verified_settings_and_a_successful_sync() {
+        assert_eq!(op(PC_FORCE), Some(Task::Force));
+        assert_eq!(Task::Force.name(), "force-sync");
+        let t = Target::Ssh("test@testhost".to_owned());
+        let mut reply = json!({"configured":true,"account":"test","version":"","local":19111,
+            "models":2,"verified":true,"running":true,"applied":true,"compression":true});
+        assert!(render(&t, Task::Force, &reply).is_err());
+        reply["sync_state"] = json!("applied");
+        assert!(render(&t, Task::Force, &reply).is_ok());
+        reply["verified"] = json!(false);
+        assert!(render(&t, Task::Force, &reply).is_err());
+        reply["sync_reason"] = json!("untrusted-file-path");
+        assert!(!diagnostics(&reply).contains("untrusted-file-path"));
+    }
+    #[test]
     fn linux_targets_remain_independent() {
         assert!(matches!(
             target_from("WSL · Ubuntu-24.04"),
@@ -1243,6 +1344,7 @@ mod tests {
             PC_INSTALL,
             PC_STATUS,
             PC_SYNC,
+            PC_FORCE,
             PC_APPLY,
             PC_RESTORE,
             PC_UPDATE,
