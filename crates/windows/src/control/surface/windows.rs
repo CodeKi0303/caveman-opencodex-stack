@@ -459,8 +459,13 @@ fn scroll_to(a: Area, to: i32) {
     const MOVING: u32 = SWP_NOREDRAW | SWP_NOCOPYBITS;
     unsafe {
         for (i, b) in tree.buttons.iter().enumerate().filter(|(_, b)| b.area == a) {
-            if let Some(&hwnd) = windows.get(i) {
+            if let Some(&hwnd) = windows.get(i)
+                && !hwnd.is_null()
+            {
                 place(hwnd, b.pos, pos, false, MOVING);
+                // Request the whole button even when the pane temporarily
+                // clips an edge behind its scrollbar.
+                InvalidateRect(hwnd, null(), 0);
             }
         }
         if a == Area::Body {

@@ -36,25 +36,19 @@ jobs:
             hub13-msvc-
       - name: Test Windows control panel and client
         run: cargo test --locked --release -p caveman-client -p caveman-windows
-      - name: Connect, restore and reapply in clean and existing Windows profiles
+      - name: Test native windows and all DPI levels in a temporary profile
         shell: pwsh
         run: |
-          $bundle = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "cli-$env:GITHUB_RUN_ID")
-          $name = "codex-0.177.4-win32-x64.tgz"
-          curl.exe --retry 3 -fsSL "https://registry.npmjs.org/@openai/codex/-/$name" -o "$bundle\$name"
-          if ((Get-FileHash "$bundle\$name").Hash -ne "1974a4c0f4d21b92f01a957c4f98b638abf82c98232c66830743048e4dcbffb1") { throw 'CLI digest mismatch' }
-          foreach ($kind in @("existing","fresh")) {
-            $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "port-test-$kind-$env:GITHUB_RUN_ID")
-            $env:CAVEMAN_PORT_TEST="isolated-only"
-            $env:CAVEMAN_CLIENT_HOME="$sandbox\client"
-            $env:CODEX_HOME="$sandbox\codex"
-            $env:CLAUDE_CONFIG_DIR="$sandbox\claude"
-            $env:CLAUDE_USER_DATA_DIR="$sandbox\claude-data"
-            $env:LOCALAPPDATA="$sandbox\Local"
-            if ($kind -eq "fresh") { $env:CAVEMAN_TEST_CLI_BUNDLE="$bundle" }
-            cargo test --locked --release -p caveman-windows --lib -- control::local_bridge::tests::connect_codex_with_busy_port --ignored --exact --test-threads=1 --nocapture
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
+          $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "hub-test-$env:GITHUB_RUN_ID")
+          $env:CAVEMAN_UI_CHECK="empty-local-profile"
+          $env:CAVEMAN_CLIENT_HOME="$sandbox\client"
+          $env:CODEX_HOME="$sandbox\codex"
+          $env:CLAUDE_CONFIG_DIR="$sandbox\claude"
+          $env:CLAUDE_USER_DATA_DIR="$sandbox\desktop"
+          $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER="$sandbox\no-web-engine"
+          cargo test --locked --release -p caveman-windows --lib -- control::tests::native_control_room --ignored --exact --test-threads=1 --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Test-Path "$sandbox\client\active") -or (Test-Path "$sandbox\codex\auth.json")) { throw 'Unexpected profile writes' }
       - uses: actions/download-artifact@v4
         with:
           name: hub-tools
@@ -76,6 +70,25 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
+      - name: Connect, restore and reapply in clean and existing Windows profiles
+        shell: pwsh
+        run: |
+          $bundle = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "cli-$env:GITHUB_RUN_ID")
+          $name = "codex-0.177.4-win32-x64.tgz"
+          curl.exe --retry 3 -fsSL "https://registry.npmjs.org/@openai/codex/-/$name" -o "$bundle\$name"
+          if ((Get-FileHash "$bundle\$name").Hash -ne "1974a4c0f4d21b92f01a957c4f98b638abf82c98232c66830743048e4dcbffb1") { throw 'CLI digest mismatch' }
+          foreach ($kind in @("existing","fresh")) {
+            $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "port-test-$kind-$env:GITHUB_RUN_ID")
+            $env:CAVEMAN_PORT_TEST="isolated-only"
+            $env:CAVEMAN_CLIENT_HOME="$sandbox\client"
+            $env:CODEX_HOME="$sandbox\codex"
+            $env:CLAUDE_CONFIG_DIR="$sandbox\claude"
+            $env:CLAUDE_USER_DATA_DIR="$sandbox\claude-data"
+            $env:LOCALAPPDATA="$sandbox\Local"
+            if ($kind -eq "fresh") { $env:CAVEMAN_TEST_CLI_BUNDLE="$bundle" }
+            cargo test --locked --release -p caveman-windows --lib -- control::local_bridge::tests::connect_codex_with_busy_port --ignored --exact --test-threads=1 --nocapture
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
   device:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

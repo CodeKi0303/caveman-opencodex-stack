@@ -307,11 +307,26 @@ fn check_scroll_repaint(h: HWND) {
                 let mut at = POINT::default();
                 MapWindowPoints(child, pane, &mut at, 1);
                 assert_eq!(at.y, button.pos.win(expected).top);
-                let mut dirty = RECT::default();
+                // The vertical scrollbar narrows the rail's client area.
+                // Win32 may clip the dirty rectangle to that viewport.
+                let mut pane_rect = RECT::default();
+                GetClientRect(pane, &mut pane_rect);
+                OffsetRect(&mut pane_rect, -at.x, -at.y);
                 let mut client = RECT::default();
                 GetClientRect(child, &mut client);
+                let mut visible = RECT::default();
+                assert_ne!(IntersectRect(&mut visible, &client, &pane_rect), 0);
+                let mut dirty = RECT::default();
                 assert_ne!(GetUpdateRect(child, &mut dirty, 0), 0, "{area:?}");
-                assert_ne!(EqualRect(&dirty, &client), 0, "partial repaint in {area:?}");
+                assert!(
+                    dirty.left <= visible.left
+                        && dirty.top <= visible.top
+                        && dirty.right >= visible.right
+                        && dirty.bottom >= visible.bottom,
+                    "partial repaint in {area:?} at offset {expected}, dirty {:?}, visible {:?}",
+                    (dirty.left, dirty.top, dirty.right, dirty.bottom),
+                    (visible.left, visible.top, visible.right, visible.bottom)
+                );
                 UpdateWindow(child);
             }
         }
