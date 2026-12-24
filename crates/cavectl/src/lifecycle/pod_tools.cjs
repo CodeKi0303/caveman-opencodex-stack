@@ -7,6 +7,10 @@ const net = require('node:net');
 const dns = require('node:dns').promises;
 const { URL } = require('node:url');
 const localName = 'caveman-local';
+function localProvider(name) {
+  return typeof name === 'string' &&
+    /^(?:caveman-local(?:-[a-z0-9-]+)?|cvm-[a-f0-9]{9})$/.test(name);
+}
 const codex = '/app/node_modules/.bin/codex';
 class Problem extends Error {}
 function requireThat(value, code) {
@@ -109,6 +113,25 @@ async function providers() {
   requireThat(Array.isArray(rows),'opencodex');
   return rows;
 }
+// Only the routing namespace is normalized. Preserve the exact upstream ID,
+// including mixed case, a vendor path, and optional tags after a colon.
+function providerName(rows, endpoint, adapter, selected, chosen) {
+  const limit = Math.min(64, 127 - Math.max(...chosen.map(id => id.length)));
+  const label = selected.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const stem = selected ? localName + '-' + label : localName;
+  const used = new Set(rows.map(p => p.name.toLowerCase()));
+  const name = stem.slice(0, limit).replace(/-+$/, '');
+  if ((!selected || name.length > localName.length) && !used.has(name)) return name;
+  // Never include the key in a public name. Distinguish normalized IDs and
+  // identical model IDs served by different endpoints or adapters.
+  const hash = require('node:crypto').createHash('sha256')
+    .update(JSON.stringify([endpoint,adapter,selected])).digest('hex').slice(0,9);
+  // A 114-byte upstream ID leaves just 13 bytes before the slash.
+  const unique = limit >= localName.length + 10
+    ? stem.slice(0, limit - 10).replace(/-+$/, '') + '-' + hash : 'cvm-' + hash;
+  requireThat(!used.has(unique), 'exists');
+  return unique;
+}
 async function connect(input, write) {
   const adapter = input.adapter ?? 'openai-chat';
   const secret = input.api_key ?? '';
@@ -117,9 +140,6 @@ async function connect(input, write) {
   requireThat(typeof secret === 'string' && /^[!-~]{0,4096}$/.test(secret), 'key');
   requireThat(selected === '' || validModel(selected),'model');
   const {url, privateNetwork, address} = await destination(input);
-  const rows = await providers();
-  const exists = rows.some(p => p.name === localName);
-  requireThat(!write || !exists, 'exists');
   const catalog = await request(new URL(url.href + '/models'),secret,null,address,12000);
   requireThat(Array.isArray(catalog?.data) && catalog.data.length <= 5000,'catalog');
   const models = [...new Set(catalog.data.map(m => m?.id).filter(id=>validModel(id) &&
@@ -129,7 +149,18 @@ async function connect(input, write) {
   // Large inventories start disabled in OpenCodex. Do not unhide everything.
   requireThat(!write || selected || models.length < 20,'select');
   const chosen = selected ? [selected] : models;
+  const rows = await providers();
+  const same = rows.filter(p => localProvider(p.name) && p.adapter === adapter &&
+    p.baseUrl?.replace(/\/$/, '') === url.href);
+  // Discovery may list other models on an existing connection even when only
+  // one was selected. Do not treat the entire discovery cache as registered.
+  const listed = same.length ? new Set(await visible()) : new Set();
+  const exists = same.some(p => (selected && p.defaultModel === selected) ||
+    chosen.every(id => listed.has(p.name + '/' + id)));
+  let name;
   if (write) {
+    requireThat(!exists, 'exists');
+    name = providerName(rows, url.href, adapter, selected, chosen);
     const provider = {
       baseUrl:url.href, adapter, allowPrivateNetwork:privateNetwork, authMode:'key',
       keyOptional:!secret, ...(secret ? {apiKey:secret} : {}),
@@ -137,10 +168,11 @@ async function connect(input, write) {
       models:chosen, defaultModel:chosen[0], upstreamWebsocket:false,
     };
     // Registration only. Further edits remain in the original dashboard.
-    requireThat(!(await providers()).some(p => p.name === localName), 'exists');
-    await admin('providers',{name:localName,provider,setDefault:false});
-    const saved = (await providers().catch(()=>[])).find(p => p.name === localName);
+    requireThat(!(await providers()).some(p => p.name.toLowerCase() === name), 'exists');
+    await admin('providers',{name,provider,setDefault:false});
+    const saved = (await providers().catch(()=>[])).find(p => p.name === name);
     requireThat(saved && saved.adapter === adapter && saved.authMode === 'key' &&
+      saved.baseUrl?.replace(/\/$/, '') === url.href && saved.defaultModel === chosen[0] &&
       !saved.disabled && (!secret || saved.hasApiKey) && saved.models?.includes(chosen[0]),
       'verify');
     // OpenCodex has a separate discovery/visibility stage. A saved provider
@@ -149,17 +181,17 @@ async function connect(input, write) {
     for(let round = 0;round < 3 && !ready;round++) {
       if (round) await new Promise(resolve => setTimeout(resolve, 750));
       try {
-        const refresh = await admin('model-discovery/refresh',{provider:localName});
+        const refresh = await admin('model-discovery/refresh',{provider:name});
         if (!refresh.ok) continue;
-        if (selected) await admin('model-visibility',{provider:localName,scope:'models',
+        if (selected) await admin('model-visibility',{provider:name,scope:'models',
           targets:[{id:selected}],enabled:true},'PUT');
         const slugs = await visible();
-        ready = chosen.every(id => slugs.includes(localName+'/'+id));
+        ready = chosen.every(id => slugs.includes(name+'/'+id));
       } catch { /* A concurrent discovery may already be in progress. */ }
     }
     requireThat(ready,'verify');
   }
-  return {ok:true, registered:write, exists, count:chosen.length, available:models.length,
+  return {ok:true, registered:write, provider:name, exists, count:chosen.length, available:models.length,
     preview:chosen.slice(0,12)};
 }
 function version(name) {
@@ -204,7 +236,7 @@ function accountSummary(roster, signedIn) {
 async function inspect() {
   const rows = await providers();
   const upstream = rows.find(p => p.name === 'openai');
-  const local = rows.find(p => p.name === localName);
+  const local = rows.filter(p => localProvider(p.name));
   const cli = spawnSync(codex, ['--version'],{timeout:8000, encoding:'utf8',maxBuffer:2048});
   const login = spawnSync(codex,['login','status'],{timeout:8000,stdio:'ignore'});
   const accounts = await admin('codex-auth/accounts').catch(()=>null);
@@ -217,7 +249,7 @@ async function inspect() {
       upstream.authMode==='forward' && upstream.baseUrl==='https://chatgpt.com/backend-api/codex',
     mode:upstream?.codexAccountMode==='pool'?'pool':
       upstream?.codexAccountMode==='direct'?'direct':'unknown',
-    shared:!local?'absent':local.disabled?'disabled':'configured'};
+    shared:!local.length?'absent':local.every(p => p.disabled)?'disabled':'configured'};
 }
 
 async function visible() {
@@ -239,7 +271,7 @@ async function prepareProbe(model) {
   const catalog = await modelCatalog();
   requireThat(catalog.models.some(m => m.slug===model && m.visibility!=='hide' &&
     m.visibility!=='hidden' && m.supported_in_api!==false),'model');
-  const local = model.startsWith(localName+'/');
+  const local = model.includes('/') && localProvider(model.split('/',1)[0]);
   if(!local) {
     const info=await inspect();
     requireThat(info.openai && info.mode==='pool' && info.roster &&

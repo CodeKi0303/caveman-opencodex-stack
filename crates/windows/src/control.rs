@@ -842,7 +842,7 @@ fn apply_active(codex_only: bool) -> Result<String> {
             anyhow::bail!("127.0.0.1:{} · {hint}", p.port);
         }
     } else {
-        client::apply(&p)?;
+        client::apply_codex_and_detected_claude(&p)?;
     }
     reconnect()?;
     let apps = if codex_only {
@@ -857,15 +857,10 @@ fn apply_active(codex_only: bool) -> Result<String> {
     ))
 }
 
-fn switch(codex_only: bool, operation: impl FnOnce() -> Result<client::Profile>) -> Result<String> {
-    // A missing CLI or broken package must not disconnect a working profile.
-    win_cli::prepare()?;
-    switch_prepared(codex_only, operation)
+fn connect_apps(codex_only: bool) -> Result<String> {
+    apply_active(codex_only).map(win_cli::after_link)
 }
-fn switch_prepared(
-    codex_only: bool,
-    operation: impl FnOnce() -> Result<client::Profile>,
-) -> Result<String> {
+fn switch(codex_only: bool, operation: impl FnOnce() -> Result<client::Profile>) -> Result<String> {
     let previous = if client::is_applied()? {
         Some((client::load()?, client::managed_codex_only()?))
     } else {
@@ -873,7 +868,7 @@ fn switch_prepared(
     };
     client::restore()?;
     // Each profile has its own catalog. A failed switch can reuse the old one even offline.
-    let outcome = operation().and_then(|_| apply_active(codex_only));
+    let outcome = operation().and_then(|_| connect_apps(codex_only));
     if outcome.is_err()
         && let Some((p, was_codex_only)) = previous
     {
@@ -1210,10 +1205,7 @@ fn action(h: HWND, id: i32) -> Result<()> {
         APPLY_CODEX => task(
             h,
             t("Codex에 연결 중입니다.", "Connecting Codex."),
-            || {
-                win_cli::prepare()?;
-                Ok((apply_active(true)?, Next::Stay))
-            },
+            || Ok((connect_apps(true)?, Next::Stay)),
         ),
         ADD_PROFILE | ADD_SAVED => show_page(h, CONNECT),
         TO_APPS => show_page(h, APPS),
@@ -1502,10 +1494,7 @@ fn action(h: HWND, id: i32) -> Result<()> {
                 task(
                     h,
                     t("연결을 적용하고 있습니다.", "Applying app settings."),
-                    move || {
-                        win_cli::prepare()?;
-                        Ok((apply_active(!include)?, Next::Home))
-                    },
+                    move || Ok((connect_apps(!include)?, Next::Home)),
                 );
             }
         }

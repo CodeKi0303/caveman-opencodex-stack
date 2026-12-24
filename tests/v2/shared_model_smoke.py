@@ -117,19 +117,33 @@ def main(image, replacement=None):
                                  ('https://username@model-lab:8061/v1','address'), ('https://model-lab:8061/v1?q=v','address')]:
                     assert operate(ref,'test',dict(payload,base_url=url))['code']==code
                 result=operate(ref,'test',payload)
-                assert result['ok'] and not result['registered'] and result['available']==1
+                assert result['ok'] and not result['registered'] and result['available']==2
                 assert operate(ref,'components')['shared']=='absent'
-                result=operate(ref,'add',payload)
-                if not result['ok']:
-                    raise RuntimeError('Registration stage: '+result.get('code','failed'))
-                assert result['registered'] and result['count']==1
-                assert operate(ref,'add',payload)['code']=='exists'
-                assert operate(ref,'components')['openai']
-                test=operate(ref,'probe',{'model':'caveman-local/lab-code'})
-                if not test.get('ok'):
-                    raise RuntimeError('Codex test: '+test.get('code','failed'))
-                assert test['provider']=='openai' and test['http']==200 and test['local']
-                print(adapter,'registration and one Pod Codex response confirmed',flush=True)
+                slugs = []
+                challenge=secrets.token_bytes(32)
+                first = None
+                for model in ['lab-code', 'lab-chat']:
+                    request = dict(payload,model=model)
+                    result=operate(ref,'add',request)
+                    if not result['ok']:
+                        raise RuntimeError('Registration stage: '+result.get('code','failed'))
+                    assert result['registered'] and result['count']==1 and result['preview']==[model]
+                    assert result['provider']=='caveman-local-'+model
+                    slugs.append(result['provider']+'/'+model)
+                    assert operate(ref,'add',request)['code']=='exists'
+                    info=operate(ref,'components')
+                    assert info['openai'] and info['shared']=='configured'
+                    current=inventory(ref,challenge)
+                    if first:
+                        assert set(first['providers']) < set(current['providers'])
+                        assert first['accounts']==current['accounts'] and first['main']==current['main']
+                    first=current
+                for slug in slugs:
+                    test=operate(ref,'probe',{'model':slug})
+                    if not test.get('ok'):
+                        raise RuntimeError('Codex test: '+test.get('code','failed'))
+                    assert test['provider']=='openai' and test['http']==200 and test['local']
+                print(adapter,'two models on one endpoint and both Pod Codex responses confirmed',flush=True)
                 if replacement:
                     # Only the newly launched fixture can be removed. Reuse the
                     # same state, trust and identity, without another add call.
@@ -146,13 +160,14 @@ def main(image, replacement=None):
                         assert set(before[key]) <= set(after[key]),'retained items changed'
                     assert before['settings']==after['settings'] and before['main']==after['main']
                     assert operate(upgraded,'components')['shared']=='configured'
-                    response=operate(upgraded,'probe',{'model':'caveman-local/lab-code'})
-                    assert response.get('ok') and response['http']==200 and response['local']
-                    print(adapter,'replacement, saved connection and second response confirmed',flush=True)
+                    for slug in slugs:
+                        response=operate(upgraded,'probe',{'model':slug})
+                        assert response.get('ok') and response['http']==200 and response['local']
+                    print(adapter,'replacement, saved connections and both responses confirmed',flush=True)
             counts=json.loads(pod('exec',endpoint,'node','-e',
                 "fetch('http://127.0.0.1:8060/counters').then(r=>r.json()).then(d=>console.log(JSON.stringify(d)))"))
             if counts['rejected'] or counts['totals']['public']['completion'] or any(
-                counts['totals'][m]['completion']!=(2 if replacement else 1) for m in ['alice','bob']):
+                counts['totals'][m]['completion']!=(4 if replacement else 2) for m in ['alice','bob']):
                 raise RuntimeError('Unexpected credential or inference count')
             print('Distinct credentials and exact response counts confirmed',flush=True)
         finally:

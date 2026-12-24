@@ -1,10 +1,10 @@
 # Windows에서 CaveCodex Hub 사용하기
 
-[Alpha.12 시작과 기존 Linux 기기 연결](CAVECODEX-HUB.ko.md) · 기존 ControlRoom.exe도 사용할 수 있습니다.
+[Alpha.13 시작과 기존 Linux 기기 연결](CAVECODEX-HUB.ko.md) · 기존 ControlRoom.exe도 사용할 수 있습니다.
 
 [빠른 연결 안내](QUICK-SETUP.ko.md) · [개인 Pod 설치와 공유 모델](PERSONAL.md)
 
-Alpha.12 메인 화면은 Rust와 Windows 기본 컨트롤로 동작합니다. OpenCodex 대시보드는 별도 실행 파일로 열리며 WebView2를 사용합니다. Windows x64용 `CaveCodex Hub.exe`는 필요할 때 여는 제어창이고 `Bridge.exe`는 트레이에 상주하는 로컬 브리지입니다. 제어창만 닫아도 연결은 유지됩니다. 브리지가 꺼져 있어도 제어창에서 설정을 복원하거나 다시 연결할 수 있습니다.
+Alpha.13 메인 화면은 Rust와 Windows 기본 컨트롤로 동작합니다. OpenCodex 대시보드는 별도 실행 파일로 열리며 WebView2를 사용합니다. Windows x64용 `CaveCodex Hub.exe`는 필요할 때 여는 제어창이고 `Bridge.exe`는 트레이에 상주하는 로컬 브리지입니다. 제어창만 닫아도 연결은 유지됩니다. 브리지가 꺼져 있어도 제어창에서 설정을 복원하거나 다시 연결할 수 있습니다.
 
 프록시 경로에서 인증서 검증이 실패하면 **연결 검사 → 프록시 및 CA → CA 인증서 첨부…**에서 조직의 공개 CA를 선택하세요. [지원 형식, 검사와 복원](CAVECODEX-HUB.ko.md)
 
@@ -14,7 +14,7 @@ Alpha.12 메인 화면은 Rust와 Windows 기본 컨트롤로 동작합니다. O
 
 ## 설치와 제거
 
-- Alpha.12는 전체 ZIP과 기존 Alpha.11용 패치를 제공합니다. 소스에서 별도 설치형을 만든 경우에만 `ControlRoom-Setup.exe`를 실행합니다. 현재 사용자 계정의 `%LOCALAPPDATA%\Programs\Caveman Control Room`에 설치되며 시작 메뉴에 제어창, 안내서, 제거 바로 가기가 생깁니다. 설치만으로는 앱 설정을 바꾸거나 자동 시작을 등록하지 않습니다.
+- Alpha.13는 전체 ZIP과 기존 Alpha.12용 패치를 제공합니다. 소스에서 별도 설치형을 만든 경우에만 `ControlRoom-Setup.exe`를 실행합니다. 현재 사용자 계정의 `%LOCALAPPDATA%\Programs\Caveman Control Room`에 설치되며 시작 메뉴에 제어창, 안내서, 제거 바로 가기가 생깁니다. 설치만으로는 앱 설정을 바꾸거나 자동 시작을 등록하지 않습니다.
 - 휴대용은 ZIP 파일을 개인 폴더에 풀고 `ControlRoom.exe`를 엽니다. 설치형과 휴대용은 같은 사용자의 프로필과 브리지를 공유합니다. 한 번에 한 배포본만 사용하세요.
 - 왼쪽 아래 **릴리스 보기**를 누르면 기본 브라우저에서 프로젝트의 GitHub 릴리스 페이지가 열립니다. 다운로드와 설치는 직접 진행합니다.
 - 설치형을 업그레이드할 때는 작업을 마치고 제어창을 닫은 다음 새 설치 파일을 실행합니다. 설치 프로그램은 실행 중이던 브리지를 정상 종료하고 파일 교체 후 다시 시작합니다.
@@ -22,7 +22,7 @@ Alpha.12 메인 화면은 Rust와 Windows 기본 컨트롤로 동작합니다. O
 
 ## 이 PC에 처음 연결하기
 
-1. 전체 ZIP을 새 폴더에 풀고 **ControlRoom.exe**를 엽니다. Windows 연결에 WSL이나 npm은 필요하지 않습니다. Codex CLI가 없으면 연결할 때 설치합니다. Claude와 Codex 데스크톱은 별도 앱입니다.
+1. 전체 ZIP을 새 폴더에 풀고 **ControlRoom.exe**를 엽니다. Windows 연결에 WSL이나 npm은 필요하지 않습니다. Codex CLI가 없어도 연결 설정을 적용합니다. CLI가 필요하면 기기 설정에서 설치할 수 있습니다. Claude와 Codex 데스크톱은 별도 앱입니다.
 2. **연결 파일로 시작**에서 이 기기용 .caveconn을 고르고 파일 암호가 있으면 입력합니다. 기본 선택은 Codex입니다. 앱 인증 전달 모드에서는 해당 서버로 인증 정보가 전송될 수 있으므로 대상을 확인하세요.
 3. **이 PC**에서 연결 상태와 앱 설정 적용 여부를 확인합니다. 작업을 저장한 뒤 **앱별 설정 → 선택한 앱 다시 시작**에서 필요한 데스크톱 앱을 다시 엽니다. CLI는 새 세션을 시작합니다. 로그인 때마다 브리지를 시작하려면 **Windows 로그인 시 브리지 실행**을 선택합니다.
 4. 연결 파일이 없으면 **SSH로 내 서버 준비**에서 SSH 접속을 확인합니다. **설치하고 이 PC 연결** 또는 기존 Pod의 **이 PC 연결**을 누릅니다. 다른 PC용 파일이 필요하면 **연결 파일 발급**을 선택합니다.

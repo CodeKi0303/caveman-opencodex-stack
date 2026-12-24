@@ -1,13 +1,17 @@
 # CaveCodex Hub
 
-**v2.0.0-alpha.12 프리릴리스 · Pod 구성 요소 온라인 업데이트**
+**v2.0.0-alpha.13 프리릴리스 · 여러 로컬 모델과 기기 연결**
+
+같은 API 주소에서 모델 ID를 바꿔 여러 개를 추가할 수 있습니다. **공유 로컬 모델 연결** 결과에 표시된 전체 ID를 동기화 후 선택하세요. 기존 Pod에서는 **도구 갱신…**을 먼저 실행하세요. [Alpha.13 적용 안내](docs/V2-RELEASE.md)
+
+기기 등록과 Codex CLI 설치 결과가 분리됩니다. CLI가 이미 있거나 설치되지 않은 환경에서도 연결 설정을 적용할 수 있습니다. 제어창의 스크롤 후 버튼 글자가 깨지는 문제도 수정했습니다.
 
 **Pod 구성 및 업데이트 → 업데이트 확인**에서 실행 중인 Pod의 버전과 npm 최신 안정 버전을 비교합니다.
 **업데이트 및 복구 검토**에서 서버 이미지 칸을 비우고 **백업 후 업데이트…**를 선택하면
 OpenCodex, Caveman, Pod용 Codex CLI와 필요한 Bun을 자동으로 갱신합니다. 변경이 없으면 서버를 재시작하지 않습니다.
 [설치와 업데이트 방법](docs/POD-UPDATES.ko.md)
 
-Alpha.11 사용자는 전체 폴더를 복사한 뒤 복사본에 패치를 덮어쓰세요. 처음 설치하거나 다른 버전을 사용하는 경우 전체 ZIP을 새 폴더에 풉니다.
+Alpha.12 사용자는 전체 폴더를 복사한 뒤 복사본에 패치를 덮어쓰세요. 처음 설치하거나 다른 버전을 사용하는 경우 전체 ZIP을 새 폴더에 풉니다.
 
 **조직의 공개 CA가 필요할 때** 기존 Pod의 **연결 검사 → 프록시 및 CA → CA 인증서 첨부…**에서 파일을 선택하세요. 임시 검사 후 해당 Pod에만 적용할 수 있습니다. [인증서 적용과 제거](docs/CAVECODEX-HUB.ko.md)
 
@@ -17,7 +21,7 @@ Alpha.11 사용자는 전체 폴더를 복사한 뒤 복사본에 패치를 덮�
 
 [빠른 연결과 기기별 Codex CLI 로그인·업데이트](docs/QUICK-SETUP.ko.md) · 전체 ZIP을 새 폴더에 풀고 **CaveCodex Hub.exe**를 연다. **SSH로 내 서버 준비 → 접속 확인 → 설치하고 이 PC 연결**을 선택한다. 서버가 있으면 **이 PC 연결**을 선택한다. Windows·WSL·Linux x64의 첫 Codex CLI 설치는 동봉한 0.177.4를 사용하며 Node.js나 npm이 필요 없다.
 
-[Windows 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.12/caveman-windows-x86_64.zip) · [Alpha.11용 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.12/caveman-windows-alpha11-patch.zip) · [릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.12) · [검증 범위](docs/V2-RELEASE.md#검증-범위)
+[Windows 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.13/caveman-windows-x86_64.zip) · [Alpha.12용 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.13/caveman-windows-alpha12-patch.zip) · [릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.13) · [적용 범위](docs/V2-RELEASE.md#적용-범위)
 
 [처음 설치, 개인 Pod 로그인, 공유 모델 연결과 동기화](docs/PERSONAL.md)
 
@@ -27,7 +31,7 @@ Alpha.11 사용자는 전체 폴더를 복사한 뒤 복사본에 패치를 덮�
 
 각자 **Pod 구성·업데이트 → 공유 로컬 모델 연결**에서 같은 API 주소와 본인의 키를 등록한다. Windows나 Linux에 있는 서비스도 개인 Pod에서 접근할 수 있으면 된다. 각 사용자에게 모델 서버 사본을 설치하거나 사용자별 Pod를 같은 네트워크에 모을 필요가 없다.
 
-**모델 및 동기화 → 기본 모델 및 동기화**에서 사용할 모델을 고른다. Codex의 내장 공급자는 openai를 유지한다. 공유 서비스의 모델은 caveman-local/모델ID로 표시된다.
+**모델 및 동기화 → 기본 모델 및 동기화**에서 사용할 모델을 고른다. Codex의 내장 공급자는 openai를 유지한다. 공유 모델은 연결 결과의 전체 ID로 선택한다. 기존 caveman-local/모델ID도 그대로 사용할 수 있다.
 
 ## 호환성
 

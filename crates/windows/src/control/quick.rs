@@ -280,7 +280,6 @@ fn run(window: usize, plan: Plan) -> Result<ResultPage> {
         forward,
         destination,
     } = plan;
-    win_cli::prepare()?;
     step(window, 2);
     let first = matches!(destination, Destination::First);
     let created = !matches!(destination, Destination::Existing(_));

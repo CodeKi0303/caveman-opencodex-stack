@@ -259,7 +259,7 @@ pub(in crate::control) fn paint_host(h: HWND) {
 pub(in crate::control) fn draw(draw: &DRAWITEMSTRUCT) {
     paint::button(draw)
 }
-fn place(hwnd: HWND, b: Box2, top: i32, dropdown: bool) {
+fn place(hwnd: HWND, b: Box2, top: i32, dropdown: bool, flags: u32) {
     let r = b.win(top);
     let ht = if dropdown {
         scale(255)
@@ -274,7 +274,7 @@ fn place(hwnd: HWND, b: Box2, top: i32, dropdown: bool) {
             r.top,
             r.right - r.left,
             ht,
-            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | flags,
         );
     }
 }
@@ -354,12 +354,12 @@ pub(super) fn arrange(host: Host, old: &Tree, tree: &Tree, reset: bool) {
             }
         }
         if tree.rail.w > 0 {
-            place(host.rail, tree.rail, 0, false);
+            place(host.rail, tree.rail, 0, false, 0);
             mark_scrollbar(host.rail, Area::Rail, tree);
         } else {
             ShowWindow(host.rail, SW_HIDE);
         }
-        place(host.body, tree.main, 0, false);
+        place(host.body, tree.main, 0, false, 0);
         mark_scrollbar(host.body, Area::Body, tree);
         for (i, b) in tree.buttons.iter().enumerate() {
             let parent = b.area.handle(host);
@@ -387,7 +387,7 @@ pub(super) fn arrange(host: Host, old: &Tree, tree: &Tree, reset: bool) {
                 SetWindowTextW(child, wide(b.caption()).as_ptr());
             }
             EnableWindow(child, b.enabled as i32);
-            place(child, b.pos, b.area.offset(), false);
+            place(child, b.pos, b.area.offset(), false, 0);
             InvalidateRect(child, null(), 0);
         }
         for input in &tree.fields {
@@ -422,7 +422,7 @@ pub(super) fn arrange(host: Host, old: &Tree, tree: &Tree, reset: bool) {
                     wide(t("자동 선택", "Automatic")).as_ptr() as isize,
                 );
             }
-            place(edit, entry_pos(input), OFFSET.get(), input.combo);
+            place(edit, entry_pos(input), OFFSET.get(), input.combo, 0);
         }
         for win in [host.root, host.body, host.rail] {
             InvalidateRect(win, null(), 0);
@@ -454,10 +454,18 @@ fn scroll_to(a: Area, to: i32) {
     let pos = origin(a, to, &tree);
     let win = a.handle(host);
     let windows = POOL.with_borrow(Clone::clone);
+    // Moving one HWND can cover the previous position of its next sibling.
+    // Never copy those pixels into a button that has yet to move.
+    const MOVING: u32 = SWP_NOREDRAW | SWP_NOCOPYBITS;
     unsafe {
         for (i, b) in tree.buttons.iter().enumerate().filter(|(_, b)| b.area == a) {
-            if let Some(&hwnd) = windows.get(i) {
-                place(hwnd, b.pos, pos, false);
+            if let Some(&hwnd) = windows.get(i)
+                && !hwnd.is_null()
+            {
+                place(hwnd, b.pos, pos, false, MOVING);
+                // Request the whole button even when the pane temporarily
+                // clips an edge behind its scrollbar.
+                InvalidateRect(hwnd, null(), 0);
             }
         }
         if a == Area::Body {
@@ -467,11 +475,19 @@ fn scroll_to(a: Area, to: i32) {
                     entry_pos(entry),
                     pos,
                     entry.combo,
+                    MOVING,
                 );
             }
         }
         mark_scrollbar(win, a, &tree);
-        InvalidateRect(win, null(), 0);
+        // The pane uses WS_CLIPCHILDREN. Include its owner-drawn buttons
+        // and native fields in one queued repaint at their final positions.
+        RedrawWindow(
+            win,
+            null(),
+            null_mut(),
+            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_ERASE,
+        );
     }
     LAYOUT.set(false);
 }

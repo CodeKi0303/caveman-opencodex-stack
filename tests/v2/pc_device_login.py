@@ -158,22 +158,21 @@ class Transport(unittest.TestCase):
         self.args = dict(version="", bundle_size=len(self.payload), cli_size=len(self.native),
                          bundle_sha=hashlib.sha256(self.payload).hexdigest())
 
-    def receive(self, data, **options):
+    def receive(self, data, size=None):
         self.g["sys"] = SimpleNamespace(stdin=SimpleNamespace(buffer=io.BytesIO(data)))
         with tempfile.TemporaryDirectory() as folder:
-            buf, pkg = self.g["receive_bundle"]({**self.args, **options}, Path(folder))
-            return buf, pkg.read_bytes() if pkg else None
+            pkg = self.g["receive_native"](len(self.native) if size is None else size, Path(folder))
+            return pkg.read_bytes()
 
     def test_unverified_or_partial_transfers(self):
-        data = self.payload + self.native
+        data = self.native
         self.assertRaises(self.error, self.receive, data)
         self.g["PACKAGED_SHA"] = hashlib.sha256(self.native).hexdigest()
         for invalid in [b"", data[:-1], data + b"x", data[:-1] + b"x"]:
             self.assertRaises(self.error, self.receive, invalid)
-        for changes in [dict(cli_size=True), dict(cli_size=-1), dict(cli_size=421 * 1024**2),
-                        dict(bundle_size=0), dict(bundle_sha="bad"), dict(version="0.1.0")]:
-            self.assertRaises(self.error, self.receive, data, **changes)
-        self.assertEqual(self.receive(data), (self.payload, self.native))
+        for size in [True, -1, 0, 421 * 1024**2]:
+            self.assertRaises(self.error, self.receive, data, size)
+        self.assertEqual(self.receive(data), self.native)
 
     def test_offline_update_is_explicit_and_cli_only(self):
         with tempfile.TemporaryDirectory() as home:
@@ -210,14 +209,8 @@ class Transport(unittest.TestCase):
         version = self.g["PACKAGED_CLI"]
         pkg = Path(os.environ["CAVEMAN_TEST_CLI_BUNDLE"]) / f"codex-{version}-linux-x64.tgz"
         with tempfile.TemporaryDirectory() as folder, pkg.open("rb") as raw:
-            def read(n):
-                if raw.tell() == 0 and n == len(self.payload):
-                    return self.payload
-                return raw.read(n)
-            self.g["sys"] = SimpleNamespace(stdin=SimpleNamespace(buffer=SimpleNamespace(read=read)))
-            self.args["cli_size"] = pkg.stat().st_size
-            buf, path = self.g["receive_bundle"](self.args, Path(folder))
-            self.assertEqual(buf, self.payload)
+            self.g["sys"] = SimpleNamespace(stdin=SimpleNamespace(buffer=raw))
+            path = self.g["receive_native"](pkg.stat().st_size, Path(folder))
             with path.open("rb") as f:
                 digest = base64.b64encode(hashlib.file_digest(f, "sha512").digest()).decode()
             self.assertEqual("sha512-" + digest, self.g["PACKAGED_INTEGRITY"])

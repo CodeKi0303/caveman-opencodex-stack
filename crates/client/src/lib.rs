@@ -27,6 +27,8 @@ pub use personal::{
     authorize_browser, follow_models, model_group, poll_models, portal_url, save_model_group,
     sync_now,
 };
+#[cfg(windows)]
+pub use settings::apply_codex_and_detected_claude;
 pub use settings::{apply, apply_codex, is_applied, managed_codex_only, restore};
 const HEADER: &[u8; 8] = b"CAVEV2\x01\x00";
 const MAX_FILE: u64 = 128 * 1024;

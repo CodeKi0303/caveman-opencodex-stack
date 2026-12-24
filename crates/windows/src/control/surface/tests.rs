@@ -262,6 +262,80 @@ fn check_layout(h: HWND) {
         }
     }
 }
+// Win32 skips repaint requests for hidden windows. Show only this synthetic
+// fixture beyond the virtual desktop, without activating it or reading pixels.
+fn check_scroll_repaint(h: HWND) {
+    sample();
+    start_page(h, DASH, Screen::Menu);
+    unsafe {
+        let width = scale(916);
+        SetWindowPos(
+            h,
+            HWND_BOTTOM,
+            GetSystemMetrics(SM_XVIRTUALSCREEN) - width - 16,
+            0,
+            width,
+            scale(460),
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+    pump_messages();
+    let scene = current();
+    for area in [Area::Body, Area::Rail] {
+        let pane = area.handle(HOST.get().unwrap());
+        assert!(scene.limit(area) >= 64);
+        unsafe {
+            SendMessageW(pane, WM_VSCROLL, SB_TOP as usize, 0);
+        }
+        let (index, button) = scene
+            .buttons
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.area == area && b.pos.y >= 64 && b.pos.end() <= scene.main.h)
+            .expect("a button visible throughout the scroll");
+        let child = POOL.with_borrow(|v| v[index]);
+        for (msg, param, expected) in [
+            (WM_VSCROLL, SB_LINEDOWN as usize, 33),
+            (WM_VSCROLL, SB_LINEUP as usize, 0),
+            (WM_MOUSEWHEEL, ((-120i16) as u16 as usize) << 16, 64),
+            (WM_MOUSEWHEEL, 120 << 16, 0),
+        ] {
+            unsafe {
+                ValidateRect(child, null());
+                SendMessageW(pane, msg, param, 0);
+                assert_eq!(area.offset(), expected);
+                let mut at = POINT::default();
+                MapWindowPoints(child, pane, &mut at, 1);
+                assert_eq!(at.y, button.pos.win(expected).top);
+                // The vertical scrollbar narrows the rail's client area.
+                // Win32 may clip the dirty rectangle to that viewport.
+                let mut pane_rect = RECT::default();
+                GetClientRect(pane, &mut pane_rect);
+                OffsetRect(&mut pane_rect, -at.x, -at.y);
+                let mut client = RECT::default();
+                GetClientRect(child, &mut client);
+                let mut visible = RECT::default();
+                assert_ne!(IntersectRect(&mut visible, &client, &pane_rect), 0);
+                let mut dirty = RECT::default();
+                assert_ne!(GetUpdateRect(child, &mut dirty, 0), 0, "{area:?}");
+                assert!(
+                    dirty.left <= visible.left
+                        && dirty.top <= visible.top
+                        && dirty.right >= visible.right
+                        && dirty.bottom >= visible.bottom,
+                    "partial repaint in {area:?} at offset {expected}, dirty {:?}, visible {:?}",
+                    (dirty.left, dirty.top, dirty.right, dirty.bottom),
+                    (visible.left, visible.top, visible.right, visible.bottom)
+                );
+                UpdateWindow(child);
+            }
+        }
+    }
+    unsafe {
+        ShowWindow(h, SW_HIDE);
+    }
+}
+
 pub(in crate::control) fn integration(h: HWND) -> Result<()> {
     use Screen::*;
     assert!(active());
@@ -643,8 +717,9 @@ pub(in crate::control) fn integration(h: HWND) -> Result<()> {
             }
         }
     }
+    check_scroll_repaint(h);
     println!(
-        "Native Rust UI verified at {} DPI: {layouts} layouts, {hits} polling/click cycles, masked fields, registration, selection and login guards.",
+        "Native Rust UI verified at {} DPI: {layouts} layouts, {hits} polling/click cycles, scrolling and child repaint, masked fields, registration, selection and login guards.",
         DPI.load(Ordering::Relaxed)
     );
     Ok(())

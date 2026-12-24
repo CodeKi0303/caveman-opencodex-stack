@@ -254,7 +254,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cavectl"
-version = "2.0.0-alpha.12"
+version = "2.0.0-alpha.13"
 dependencies = [
  "anyhow",
  "caveman-pod-proxy",
@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "caveman-pod-proxy"
-version = "2.0.0-alpha.12"
+version = "2.0.0-alpha.13"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "caveman-windows"
-version = "2.0.0-alpha.12"
+version = "2.0.0-alpha.13"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

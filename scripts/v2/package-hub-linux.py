@@ -1,4 +1,4 @@
-"""Rebuild the Hub Linux archive using the published Alpha.10 or Alpha.11 tools.
+"""Rebuild the Hub Linux archive using the published Alpha.10–Alpha.12 tools.
 
 Use Python 3.11+, the Linux x64 musl release build of cavectl, and the
 published caveman-linux-x86_64.tar.gz. Use --pin to refresh bootstrap.rs before
@@ -19,6 +19,8 @@ require, digest, safe_name = (tools[k] for k in ("require", "digest", "safe_name
 
 
 CONTROLLERS = {
+    "f191d00242c70af3298f1a74b3d6078ce897c24185c96aa5c6b7828f1e6db73f":
+        "f8e21fd5f189b829a229b6a6d298f14a2bc0619f8ea44a86196fffbbf1b43d10",
     "635f1293a6d9bf2864194a967c3dbb9af0a972050825a9be279cf6b6d5a6f758":
         "07974e5edbe84f42d74ed34b009767d06e50f864b6aa492c7eb303af4ad00229",
     "47e5cd829e3a4df60a23cb65000360e8820027274026351ccdb45395901a3f24":
@@ -28,11 +30,11 @@ CONTROLLERS = {
 
 def prepare(base, control, output):
     controller = CONTROLLERS.get(digest(base))
-    require(controller, "Expected a published Alpha.10 or Alpha.11 Linux archive")
+    require(controller, "Expected a published Alpha.10–Alpha.12 Linux archive")
     binaries = tools["BINARIES"] | {"bin/cavectl": controller}
     binary = control.read_bytes()
     require(binary.startswith(b"\x7fELF\x02\x01") and binary[18:20] == b"\x3e\x00"
-            and b"2.0.0-alpha.12" in binary and b"CA settings changed" in binary
+            and b"2.0.0-alpha.13" in binary and b"CA settings changed" in binary
             and b"npm version check failed" in binary,
             "Expected the new Linux x86-64 controller")
     require(not any(p in binary.lower() for p in
@@ -40,7 +42,8 @@ def prepare(base, control, output):
             "Use a remapped release build")
     changes = {"bin/cavectl": binary}
     for doc in ["README.md", "CHANGELOG.md", "docs/V2-LINUX.md", "docs/V2-WINDOWS.md",
-                "docs/V2-RELEASE.md", "docs/CAVECODEX-HUB.ko.md", "docs/POD-CONNECTIVITY.ko.md",
+                "docs/V2-RELEASE.md", "docs/PERSONAL.md", "docs/V2-PERSONAL.md", "docs/V2-TRANSPORT.md",
+                 "docs/CAVECODEX-HUB.ko.md", "docs/POD-CONNECTIVITY.ko.md",
                 "docs/KEEP-CONNECTIONS.ko.md", "docs/POD-UPDATES.ko.md", "docs/QUICK-SETUP.ko.md"]:
         changes[doc] = (ROOT / doc).read_bytes().replace(b"\r\n", b"\n")
     files = {}

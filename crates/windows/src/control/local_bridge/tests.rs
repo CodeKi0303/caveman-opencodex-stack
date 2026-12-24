@@ -188,6 +188,26 @@ fn connect_codex_with_busy_port() -> Result<()> {
     client::issue(&dir, &name, &conn, &password, false, old)?;
     let old_profile = client::import(&conn, &password, |_| false)?;
     let test = (|| -> Result<()> {
+        // Combined enrollment must write Codex even on a fresh home before
+        // the optional CLI installer has run. Preserve existing credentials.
+        let config = codex.join("config.toml");
+        let auth = codex.join("auth.json");
+        if !empty_home {
+            fs::write(&auth, b"existing-session")?;
+        }
+        client::apply_codex_and_detected_claude(&old_profile)?;
+        ensure!(fs::read_to_string(&config)?.contains(&format!("127.0.0.1:{old}/v1")));
+        ensure!(fs::read(claude.join("settings.json"))? != b"{}");
+        client::restore()?;
+        ensure!(fs::read(claude.join("settings.json"))? == b"{}");
+        if empty_home {
+            ensure!(!config.exists() && !auth.exists());
+        } else {
+            ensure!(
+                fs::read_to_string(&config)? == original && fs::read(&auth)? == b"existing-session"
+            );
+            fs::remove_file(auth)?;
+        }
         if empty_home {
             ensure!(
                 super::super::win_cli::diagnostic_binary().is_err(),

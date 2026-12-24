@@ -152,18 +152,57 @@ pub(super) fn login_status(bin: &Path) -> Result<Option<bool>> {
     SIGNED.store(state, Ordering::Release);
     Ok(signed())
 }
+fn other_cli() -> bool {
+    // Do not execute an arbitrary PATH entry or give a second CLI precedence.
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| {
+            dir.is_absolute()
+                && ["codex.exe", "codex.cmd", "codex.bat", "codex.ps1"]
+                    .iter()
+                    .any(|file| dir.join(file).is_file())
+        })
+    })
+}
 pub(super) fn ensure_cli() -> Result<PathBuf> {
     if let Some((bin, _)) = locate()? {
         return Ok(bin);
     }
+    ensure!(
+        !other_cli(),
+        "{}",
+        t(
+            "기존 Codex CLI를 유지했습니다. 해당 CLI에서 로그인하세요.",
+            "Kept the existing Codex CLI. Sign in from that CLI."
+        )
+    );
     let binary = native_cli::install(native_cli::VERSION)?;
     remember(Some(native_cli::VERSION));
     Ok(binary)
 }
 pub(super) fn prepare() -> Result<()> {
+    SIGNED.store(0, Ordering::Release);
     let bin = ensure_cli()?;
     let _ = login_status(&bin);
     Ok(())
+}
+/// Run only after profile, bridge and settings succeeded. A missing installer
+/// must not roll back a working device or trigger login with stale state.
+pub(super) fn after_link(mut note: String) -> String {
+    if prepare().is_err() {
+        remember(None);
+        note.push_str(if other_cli() {
+            t(
+                "\r\n기존 Codex CLI를 유지했습니다. 로그인은 해당 CLI에서 확인하세요.",
+                "\r\nExisting Codex CLI kept. Check sign-in from that CLI.",
+            )
+        } else {
+            t(
+                "\r\nCodex 설정은 적용했습니다. CLI 설치 상태를 확인할 수 없어 기기 설정에서 별도로 설치해야 할 수 있습니다.",
+                "\r\nCodex settings applied. CLI unavailable. Use Device settings to install it separately.",
+            )
+        });
+    }
+    note
 }
 fn program(node: &Path) -> Command {
     let mut cmd = Command::new(node);

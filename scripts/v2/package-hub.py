@@ -1,4 +1,4 @@
-"""Build a full Hub ZIP or just the upgrade for an Alpha.11 folder."""
+"""Build a full Hub ZIP or just the upgrade for an Alpha.12 folder."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parents[2]
 tools = runpy.run_path(str(Path(__file__).with_name("package-quick-setup.py")))
 digest, hashes = (tools[k] for k in ("digest", "hashes"))
 require, safe_name = tools["require"], tools["safe_name"]
-PREVIOUS = "459d470add561721aa32069c77ab0bf107a0a06f346cd50d81118892a32734dc"
-TAG = "2.0.0-alpha.12"
-PREFIX = "CaveCodex-Hub-Alpha12"
+PREVIOUS = "d871b9979eea9b69a65a56295e292a4532d752769abafe62092147ae184445a0"
+TAG = "2.0.0-alpha.13"
+PREFIX = "CaveCodex-Hub-Alpha13"
 NAME = "CaveCodex Hub.exe"
 GUIDE = "docs/CAVECODEX-HUB.ko.md"
 
@@ -35,11 +35,11 @@ def include_file(archive, name, source):
 
 def build(inputs):
     if not inputs.pod_patch:
-        require(inputs.base and digest(inputs.base) == PREVIOUS, "Use the published Alpha.11 Windows ZIP")
+        require(inputs.base and digest(inputs.base) == PREVIOUS, "Use the published Alpha.12 Windows ZIP")
     out = inputs.output.resolve(strict=True)
     folder = out / (PREFIX + "-Windows")
     full = out / "caveman-windows-x86_64.zip"
-    patch = out / "caveman-windows-alpha11-patch.zip"
+    patch = out / "caveman-windows-alpha12-patch.zip"
     sums = out / (PREFIX + "-SHA256SUMS.txt")
     for item in (folder, full, patch, sums):
         require(not item.exists() and not item.is_symlink(), "Use a new destination")
@@ -80,6 +80,7 @@ def build(inputs):
              tools["LINUX"]: inputs.linux.read_bytes()}
     for doc in ("README.md", "CHANGELOG.md", "THIRD_PARTY.md", "docs/CODEX-POOL-OAUTH.ko.md",
                 "docs/QUICK-SETUP.ko.md", "docs/V2-WINDOWS.md", "docs/V2-LINUX.md",
+                "docs/PERSONAL.md", "docs/V2-PERSONAL.md", "docs/V2-TRANSPORT.md",
                 "docs/V2-RELEASE.md", "docs/POD-CONNECTIVITY.ko.md", "docs/KEEP-CONNECTIONS.ko.md",
                 "docs/POD-UPDATES.ko.md"):
         files[doc] = (ROOT / doc).read_bytes().replace(b"\r\n", b"\n")
@@ -95,7 +96,7 @@ def build(inputs):
     with ZipFile(inputs.base) as base:
         prior = hashes(base)
         require(prior["server.oci.tar"] == tools["IMAGE_SHA"] and
-                prior[tools["LINUX"]] == "47e5cd829e3a4df60a23cb65000360e8820027274026351ccdb45395901a3f24", "Unexpected server files")
+                prior[tools["LINUX"]] == "f191d00242c70af3298f1a74b3d6078ce897c24185c96aa5c6b7828f1e6db73f", "Unexpected server files")
         require(all(prior[k] == v for k, v in tools["CLI"].items()), "Unexpected platform archives")
         expected = prior | {n: sha256(b).hexdigest() for n, b in files.items()}
         folder.mkdir()
@@ -136,7 +137,7 @@ def build(inputs):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pod-patch", action="store_true", help="Ship changed files for Alpha.11")
+    parser.add_argument("--pod-patch", action="store_true", help="Ship changed files for Alpha.12")
     parser.add_argument("--base", type=Path)
     for option in ("bin", "linux", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
