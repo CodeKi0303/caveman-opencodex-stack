@@ -24,12 +24,23 @@ pub mod remote_pc;
 mod settings;
 mod storage;
 pub use personal::{
-    authorize_browser, follow_models, model_group, poll_models, portal_url, save_model_group,
-    sync_now,
+    SyncReport, authorize_browser, check_sync, follow_models, force_sync, model_group, poll_models,
+    portal_url, save_model_group, sync_detailed, sync_now,
 };
 #[cfg(windows)]
 pub use settings::apply_codex_and_detected_claude;
 pub use settings::{apply, apply_codex, is_applied, managed_codex_only, restore};
+// Safe identifiers only. Never send config values, paths or the underlying
+// filesystem error to a gateway or a remote control panel.
+#[derive(Debug)]
+struct SyncIssue(&'static str);
+impl std::fmt::Display for SyncIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for SyncIssue {}
+
 const HEADER: &[u8; 8] = b"CAVEV2\x01\x00";
 const MAX_FILE: u64 = 128 * 1024;
 
@@ -765,7 +776,7 @@ fn sync_catalog(p: &Profile, required: Option<&str>) -> Result<usize> {
     let path = root()?.join(format!("catalog-{}.json", p.name));
     let bytes = serde_json::to_vec(&v)?;
     if path.is_symlink() || !fs::read(&path).is_ok_and(|old| old == bytes) {
-        atomic(&path, &bytes)?;
+        atomic(&path, &bytes).context(SyncIssue("catalog_write"))?;
     }
     // A removed model must also disappear from the cached catalog. Preserve
     // the user's model choice until they explicitly select a replacement.

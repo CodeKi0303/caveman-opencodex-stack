@@ -72,7 +72,17 @@ enum Action {
     Usage,
     Sync,
     /// Apply the current user's catalog and model choice to this device now.
-    SyncSettings,
+    SyncSettings {
+        /// Inspect without changing files or reporting to the gateway.
+        #[arg(long, conflicts_with = "force")]
+        check: bool,
+        /// Back up the local settings and replace conflicting managed fields.
+        #[arg(long, requires = "confirm")]
+        force: bool,
+        /// Confirm replacing local overrides on this device only.
+        #[arg(long, requires = "force")]
+        confirm: bool,
+    },
     /// Show my available models, effective context sizes and device reports.
     MyModels,
     /// Send a single, explicitly approved, billable Codex diagnostic.
@@ -245,7 +255,21 @@ fn main() -> Result<()> {
             json!({"restored":true,"restartNeeded":true})
         }
         Action::Sync => json!({"models":sync(&load()?)?}),
-        Action::SyncSettings => json!({"state":sync_now(&load()?)?}),
+        Action::SyncSettings {
+            check,
+            force,
+            confirm,
+        } => {
+            let p = load()?;
+            if check {
+                json!(check_sync(&p)?)
+            } else if force {
+                ensure!(confirm, "Explicit confirmation required");
+                json!(force_sync(&p, None)?)
+            } else {
+                json!(sync_detailed(&p)?)
+            }
+        }
         Action::MyModels => model_group(&load()?)?,
         Action::Probe {
             model,

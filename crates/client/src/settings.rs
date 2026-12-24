@@ -49,6 +49,106 @@ fn object(s: Option<&str>) -> Result<Value> {
 fn get<'a>(t: &'a Item, path: &[String]) -> Option<&'a Item> {
     path.iter().try_fold(t, |v, k| v.get(k.as_str()))
 }
+// Compare parsed values, never their serialized TOML. A formatter may change
+// quoting, comments, the order of keys or the representation of a table.
+fn equal_value(left: &toml_edit::Value, right: &toml_edit::Value) -> bool {
+    use toml_edit::Value::*;
+    match (left, right) {
+        (String(a), String(b)) => a.value() == b.value(),
+        (Integer(a), Integer(b)) => a.value() == b.value(),
+        (Float(a), Float(b)) => {
+            a.value() == b.value() || (a.value().is_nan() && b.value().is_nan())
+        }
+        (Boolean(a), Boolean(b)) => a.value() == b.value(),
+        (Datetime(a), Datetime(b)) => a.value() == b.value(),
+        (Array(a), Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| equal_value(x, y))
+        }
+        (InlineTable(a), InlineTable(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, x)| b.get(key).is_some_and(|y| equal_value(x, y)))
+        }
+        _ => false,
+    }
+}
+fn equal_item(left: Option<&Item>, right: Option<&Item>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(Item::Value(a)), Some(Item::Value(b))) => equal_value(a, b),
+        (Some(a), Some(b)) => match (a.clone().into_value(), b.clone().into_value()) {
+            (Ok(a), Ok(b)) => equal_value(&a, &b),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+fn equal_at(a: &DocumentMut, b: &DocumentMut, path: &[String]) -> bool {
+    equal_item(get(a.as_item(), path), get(b.as_item(), path))
+}
+fn is_mcp(path: &[String]) -> bool {
+    path == ["mcp_servers", "caveman"]
+}
+// Older journals track the entire table. Only these three leaves are
+// written by the Hub; user timeouts, tool lists and extra headers are local.
+fn managed_paths(path: &[String]) -> Vec<Vec<String>> {
+    if !is_mcp(path) {
+        return vec![path.to_vec()];
+    }
+    [
+        &["url"][..],
+        &["enabled"][..],
+        &["http_headers", "x-caveman-local-token"][..],
+    ]
+    .iter()
+    .map(|suffix| {
+        let mut full = path.to_vec();
+        full.extend(suffix.iter().map(|s| s.to_string()));
+        full
+    })
+    .collect()
+}
+fn managed_equal(a: &DocumentMut, b: &DocumentMut, path: &[String]) -> bool {
+    managed_paths(path).iter().all(|key| equal_at(a, b, key))
+}
+fn retain_extra_mcp(now: &DocumentMut, old: &mut DocumentMut, path: &[String]) -> Result<()> {
+    let mut headers = path.to_vec();
+    headers.push("http_headers".into());
+    for prefix in [path, headers.as_slice()] {
+        if let Some(table) = get(now.as_item(), prefix).and_then(Item::as_table_like) {
+            for (key, item) in table.iter() {
+                if (prefix.len() == 2 && matches!(key, "url" | "enabled" | "http_headers"))
+                    || (prefix.len() == 3 && key == "x-caveman-local-token")
+                {
+                    continue;
+                }
+                let mut full = prefix.to_vec();
+                full.push(key.into());
+                put(old.as_item_mut(), &full, Some(item.clone())).context(field_issue(path))?;
+            }
+        }
+    }
+    Ok(())
+}
+// Stable field identifiers only. Never put a value, token or user-supplied
+// profile name in a status response.
+fn field_issue(path: &[String]) -> SyncIssue {
+    SyncIssue(match path {
+        [s] if s == "model" => "model",
+        [s] if s == "model_provider" => "model_provider",
+        [s] if s == "model_catalog_json" => "model_catalog_json",
+        [s] if s == "openai_base_url" => "openai_base_url",
+        [a, b] if a == "features" && b == "enable_request_compression" => "compression",
+        [a, b] if a == "mcp_servers" && b == "caveman" => "mcp_servers.caveman",
+        [a, _, b] if a == "profiles" && b == "model" => "profile_model",
+        [a, _, b] if a == "profiles" && b == "model_provider" => "profile_provider",
+        [a, _, b] if a == "profiles" && b == "model_catalog_json" => "profile_catalog",
+        [a, _, b, c] if a == "profiles" && b == "features" && c == "enable_request_compression" => {
+            "profile_compression"
+        }
+        _ => "managed_field",
+    })
+}
 fn put(t: &mut Item, keys: &[String], v: Option<Item>) -> Result<()> {
     let (last, prefix) = keys.split_last().context("Empty path")?;
     let mut target = t;
@@ -207,14 +307,16 @@ fn restored(change: &Change, current: Option<&str>) -> Result<Option<String>> {
     let raw = current.context(conflict)?;
     if change.toml {
         let mut now = toml(raw)?;
-        let old = toml(change.before.as_deref().unwrap_or(""))?;
+        let mut old = toml(change.before.as_deref().unwrap_or(""))?;
         let new = toml(&change.after)?;
         for keys in &change.keys {
-            let value_at = |d: &DocumentMut| get(d.as_item(), keys).map(Item::to_string);
             ensure!(
-                value_at(&now) == value_at(&new) || value_at(&now) == value_at(&old),
-                conflict
+                managed_equal(&now, &new, keys) || equal_at(&now, &old, keys),
+                field_issue(keys)
             );
+            if is_mcp(keys) && !equal_at(&now, &old, keys) {
+                retain_extra_mcp(&now, &mut old, keys)?;
+            }
             put(now.as_item_mut(), keys, get(old.as_item(), keys).cloned())?;
         }
         Ok(Some(now.to_string()))
@@ -287,6 +389,9 @@ fn recover(c: &mut Change, live: &str) {
     }
 }
 fn records() -> Result<Vec<Change>> {
+    read_records(true)
+}
+fn read_records(commit_recovery: bool) -> Result<Vec<Change>> {
     let mut records: Vec<Change> = read_value(&journal()?)?;
     let mut changed = false;
     for c in &mut records {
@@ -295,7 +400,7 @@ fn records() -> Result<Vec<Change>> {
             changed = true;
         }
     }
-    if changed {
+    if changed && commit_recovery {
         write_journal(&records)?;
     }
     Ok(records)
@@ -370,20 +475,18 @@ fn install(p: &Profile, codex_only: bool, require_codex: bool) -> Result<()> {
     // interrupted write must never be reported as a successful application.
     for change in &changes {
         let live = contents(&change.path)?;
-        let ok = if change.toml {
+        if change.toml {
             let actual = toml(live.as_deref().unwrap_or_default())?;
             let expected = toml(&change.after)?;
-            change.keys.iter().all(|path| {
-                get(actual.as_item(), path).map(Item::to_string)
-                    == get(expected.as_item(), path).map(Item::to_string)
-            })
+            for path in &change.keys {
+                ensure!(managed_equal(&actual, &expected, path), field_issue(path));
+            }
         } else {
-            live.as_deref() == Some(change.after.as_str()) || codex_only
-        };
-        ensure!(
-            ok,
-            "Application settings changed. Restore before reapplying."
-        );
+            ensure!(
+                live.as_deref() == Some(change.after.as_str()) || codex_only,
+                "Application settings changed. Restore before reapplying."
+            );
+        }
     }
     if codex_only && has_claude {
         ensure!(
@@ -506,17 +609,24 @@ pub(super) fn selected_model() -> Option<String> {
         .map(str::to_owned)
 }
 fn same(p: &Profile) -> Result<()> {
-    ensure!(same_connection(p, &load()?), "Active device changed");
+    ensure!(
+        same_connection(p, &load().context(SyncIssue("active_changed"))?),
+        SyncIssue("active_changed")
+    );
     Ok(())
 }
 pub(super) fn current_revision(p: &Profile) -> Result<Option<u64>> {
-    let _guard = lock(&root()?)?;
-    if !is_applied()? {
+    let dir = root().context(SyncIssue("lock"))?;
+    let _guard = lock(&dir).context(SyncIssue("lock"))?;
+    if !is_applied().context(SyncIssue("journal"))? {
         return Ok(None);
     }
     same(p)?;
-    let path = codex_dir()?.join("config.toml");
-    Ok(records()?
+    let path = codex_dir()
+        .context(SyncIssue("config_read"))?
+        .join("config.toml");
+    Ok(records()
+        .context(SyncIssue("journal"))?
         .into_iter()
         .find(|c| c.toml && c.path == path)
         .map(|c| c.revision))
@@ -528,34 +638,66 @@ fn model_keys(doc: &DocumentMut) -> Vec<Vec<String>> {
     }
     keys
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SyncMode {
+    Normal,
+    Force,
+    Check,
+}
+
 fn plan_model(
     c: &mut Change,
     live: &str,
     revision: u64,
     model: Option<&str>,
+    mode: SyncMode,
 ) -> Result<Option<String>> {
-    let conflict = "Local Codex settings changed. Review them before reconnecting.";
-    ensure!(revision >= c.revision, "Refusing an older model preference");
-    let mut shadow = toml(&c.after)?;
-    let mut now = toml(live)?;
-    let before = toml(c.before.as_deref().unwrap_or(""))?;
+    let force = mode == SyncMode::Force;
+    ensure!(force || revision >= c.revision, SyncIssue("revision"));
+    let mut shadow = toml(&c.after).context(SyncIssue("journal"))?;
+    let mut now = toml(live).context(SyncIssue("config_parse"))?;
+    let before = toml(c.before.as_deref().unwrap_or("")).context(SyncIssue("journal"))?;
+    // A forced model change must not redirect a different Codex profile.
+    ensure!(
+        equal_item(shadow.get("profile"), now.get("profile")),
+        SyncIssue("profile")
+    );
     let keys = model_keys(&shadow);
-    ensure!(keys == model_keys(&now), conflict);
-    for path in c.keys.iter().chain(&keys) {
-        let at = |d: &DocumentMut| get(d.as_item(), path).map(Item::to_string);
-        ensure!(at(&shadow) == at(&now), conflict);
-    }
-    if revision == c.revision {
-        if let Some(slug) = model {
-            ensure!(
-                keys.iter()
-                    .all(|path| get(shadow.as_item(), path).and_then(Item::as_str) == Some(slug)),
-                conflict
-            );
-        } else {
-            ensure!(!keys.iter().any(|path| c.keys.contains(path)), conflict);
+    for path in &c.keys {
+        if managed_equal(&shadow, &now, path) {
+            continue;
         }
-        return Ok(None);
+        ensure!(force, field_issue(path));
+        // The model is set from the Pod below. Other managed fields come
+        // from the local connection journal, never from remote data.
+        if !keys.contains(path) {
+            ensure!(field_issue(path).0 != "managed_field", SyncIssue("journal"));
+            for key in managed_paths(path) {
+                if !equal_at(&shadow, &now, &key) {
+                    put(
+                        now.as_item_mut(),
+                        &key,
+                        get(shadow.as_item(), &key).cloned(),
+                    )
+                    .context(field_issue(path))?;
+                }
+            }
+        }
+    }
+    if !force {
+        for path in &keys {
+            ensure!(equal_at(&shadow, &now, path), field_issue(path));
+        }
+        if revision == c.revision {
+            let consistent = match model {
+                Some(slug) => keys
+                    .iter()
+                    .all(|path| get(shadow.as_item(), path).and_then(Item::as_str) == Some(slug)),
+                None => !keys.iter().any(|path| c.keys.contains(path)),
+            };
+            ensure!(consistent, SyncIssue("revision"));
+            return Ok(None);
+        }
     }
     let mut tracked = c.keys.clone();
     for path in keys {
@@ -572,11 +714,13 @@ fn plan_model(
                 get(before.as_item(), &path).cloned()
             }
         };
-        put(shadow.as_item_mut(), &path, target.clone())?;
-        put(now.as_item_mut(), &path, target)?;
+        put(shadow.as_item_mut(), &path, target.clone()).context(SyncIssue("journal"))?;
+        if !equal_item(get(now.as_item(), &path), target.as_ref()) {
+            put(now.as_item_mut(), &path, target).context(field_issue(&path))?;
+        }
     }
     let result = now.to_string();
-    toml(&result)?;
+    toml(&result).context(SyncIssue("config_parse"))?;
     // Never absorb unrelated edits into the managed shadow, so restoration
     // can preserve new settings that came from the user or another app.
     c.pending = Some(Pending {
@@ -587,29 +731,75 @@ fn plan_model(
     });
     Ok(Some(result))
 }
+
+// Both files contain local secrets. Use the same private storage and atomic
+// writes as the active journal. Retain a pair only when both writes succeed.
+fn backup_model(dir: &Path, live: &str) -> Result<()> {
+    let backups = dir.join("sync-backups");
+    private_dir(&backups)?;
+    let journal = Zeroizing::new(contents(&dir.join("managed.json"))?.context("Missing journal")?);
+    let pair = tempfile::Builder::new()
+        .prefix("sync-")
+        .tempdir_in(&backups)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(pair.path(), fs::Permissions::from_mode(0o700))?;
+    }
+    atomic(&pair.path().join("config.toml"), live.as_bytes())?;
+    atomic(&pair.path().join("managed.json"), journal.as_bytes())?;
+    let _ = pair.keep();
+    Ok(())
+}
+
 pub(super) fn set_model(p: &Profile, revision: u64, model: Option<&str>) -> Result<bool> {
-    let _guard = lock(&root()?)?;
+    apply_model(p, revision, model, SyncMode::Normal)
+}
+pub(super) fn force_model(p: &Profile, revision: u64, model: Option<&str>) -> Result<bool> {
+    apply_model(p, revision, model, SyncMode::Force)
+}
+/// Evaluate the same plan without committing a pending journal or writing
+/// the configuration. False means unapplied or awaiting a newer revision.
+pub(super) fn check_model(p: &Profile, revision: u64, model: Option<&str>) -> Result<bool> {
+    apply_model(p, revision, model, SyncMode::Check)
+}
+fn apply_model(p: &Profile, revision: u64, model: Option<&str>, mode: SyncMode) -> Result<bool> {
+    let dir = root().context(SyncIssue("lock"))?;
+    let _guard = lock(&dir).context(SyncIssue("lock"))?;
     same(p)?;
-    if !is_applied()? {
+    if !is_applied().context(SyncIssue("journal"))? {
         return Ok(false);
     }
-    let path = codex_dir()?.join("config.toml");
-    let mut changes = records()?;
+    let path = codex_dir()
+        .context(SyncIssue("config_read"))?
+        .join("config.toml");
+    let mut changes = read_records(mode != SyncMode::Check).context(SyncIssue("journal"))?;
     let Some(i) = changes.iter().position(|c| c.toml && c.path == path) else {
         return Ok(false);
     };
-    let live = contents(&path)?.context("Missing managed settings")?;
-    if let Some(next) = plan_model(&mut changes[i], &live, revision, model)? {
-        write_journal(&changes)?;
+    let live = contents(&path)
+        .context(SyncIssue("config_read"))?
+        .context(SyncIssue("config_missing"))?;
+    if let Some(next) = plan_model(&mut changes[i], &live, revision, model, mode)? {
+        if mode == SyncMode::Check {
+            return Ok(false);
+        }
+        if mode == SyncMode::Force {
+            backup_model(&dir, &live).context(SyncIssue("backup"))?;
+        }
+        write_journal(&changes).context(SyncIssue("journal"))?;
         ensure!(
-            contents(&path)?.as_deref() == Some(live.as_str()),
-            "Concurrent edit"
+            contents(&path)
+                .context(SyncIssue("config_read"))?
+                .as_deref()
+                == Some(live.as_str()),
+            SyncIssue("concurrent_edit")
         );
         if live != next {
-            write(&path, Some(&next))?;
+            write(&path, Some(&next)).context(SyncIssue("config_write"))?;
         }
         recover(&mut changes[i], &next);
-        write_journal(&changes)?;
+        write_journal(&changes).context(SyncIssue("journal"))?;
     }
     Ok(true)
 }
@@ -617,6 +807,14 @@ pub(super) fn set_model(p: &Profile, revision: u64, model: Option<&str>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn plan_model(
+        c: &mut Change,
+        live: &str,
+        revision: u64,
+        model: Option<&str>,
+    ) -> Result<Option<String>> {
+        super::plan_model(c, live, revision, model, SyncMode::Normal)
+    }
     fn fixture() -> Profile {
         Profile {
             name: "pc".into(),
@@ -712,6 +910,121 @@ mod tests {
         recover(&mut c, &second);
         assert!(toml(&second)?.get("model").is_none());
         assert!(restored(&c, Some(&second))?.is_none());
+        Ok(())
+    }
+    #[test]
+    fn parsed_equality_ignores_layout_not_type_or_array_order() -> Result<()> {
+        let a = toml("x = { n = 1, list = [true, 'v'] } # one\n")?;
+        let b = toml("[x]\nlist=[true,\"v\"]\nn = 0x1\n")?;
+        let path = ["x".to_owned()];
+        assert!(equal_at(&a, &b, &path));
+        for other in [
+            "x={ n=1.0, list=[true,'v'] }",
+            "x={ n=1, list=['v', true] }",
+            "x={ n=1, list=[true,'v'], extra=false }",
+        ] {
+            assert!(!equal_at(&a, &toml(other)?, &path));
+        }
+        Ok(())
+    }
+    #[test]
+    fn model_formatting_does_not_trigger_conflict_or_lose_comments() -> Result<()> {
+        let d=tempfile::tempdir()?;
+        let mut c=codex(&fixture(),d.path().join("config.toml"),d.path())?;
+        let initial=c.after.clone();
+        let applied=plan_model(&mut c,&initial,1,Some("lab/code"))?.unwrap();
+        recover(&mut c,&applied);
+        let formatted=applied.replace("model = \"lab/code\"","model='lab/code' # keep")
+            .replace("model_provider = \"openai\"","model_provider='openai' # chosen")
+            .replace("enabled = true","enabled=true  # note");
+        assert_ne!(applied,formatted);
+        assert!(plan_model(&mut c,&formatted,1,Some("lab/code"))?.is_none());
+        let next=plan_model(&mut c,&formatted,2,Some("lab/code"))?.unwrap();
+        assert_eq!(next,formatted);
+        recover(&mut c,&next);
+        assert!(restored(&c,Some(&next))?.unwrap_or_default().trim().is_empty());
+        Ok(())
+    }
+    #[test]
+    fn force_reconciles_fields_at_same_revision_preserving_local_extras() -> Result<()> {
+        let d=tempfile::tempdir()?;
+        let path=d.path().join("config.toml");
+        fs::write(&path,"profile='work'\nmodel='old'\n[profiles.work]\nmodel='prior'\n[profiles.spare]\nmodel='keep'\n")?;
+        let p=fixture();
+        let mut c=codex(&p,path,d.path())?;
+        let initial=c.after.clone();
+        let first=plan_model(&mut c,&initial,9,Some("lab/code"))?.unwrap();
+        recover(&mut c,&first);
+        let drift=first.replace("lab/code","edited")
+            .replace("18788","19876")
+            .replace(&p.local_key,"different-token")
+            .replace("[mcp_servers.caveman]","[mcp_servers.caveman]\ntimeout=90")
+            .replace("[mcp_servers.caveman.http_headers]","[mcp_servers.caveman.http_headers]\ncustom='preserve'");
+        let e=plan_model(&mut c,&drift,9,Some("lab/code")).unwrap_err();
+        assert_eq!(e.downcast_ref::<SyncIssue>().unwrap().0,"openai_base_url");
+        let fixed=super::plan_model(&mut c,&drift,9,Some("lab/code"),SyncMode::Force)?.unwrap();
+        recover(&mut c,&fixed);
+        assert!(plan_model(&mut c,&fixed,9,Some("lab/code"))?.is_none());
+        assert!(!fixed.contains("different-token") && !fixed.contains("19876"));
+        let parsed=toml(&fixed)?;
+        assert_eq!(parsed["model"].as_str(),Some("lab/code"));
+        assert_eq!(parsed["profiles"]["work"]["model"].as_str(),Some("lab/code"));
+        assert_eq!(parsed["profiles"]["spare"]["model"].as_str(),Some("keep"));
+        assert_eq!(parsed["mcp_servers"]["caveman"]["timeout"].as_integer(),Some(90));
+        assert_eq!(parsed["mcp_servers"]["caveman"]["http_headers"]["custom"].as_str(),Some("preserve"));
+        let reset=super::plan_model(&mut c,&fixed,0,None,SyncMode::Force)?.unwrap();
+        recover(&mut c,&reset);
+        assert_eq!(c.revision,0);
+        let parsed=toml(&reset)?;
+        assert_eq!(parsed["model"].as_str(),Some("old"));
+        assert_eq!(parsed["profiles"]["work"]["model"].as_str(),Some("prior"));
+        let original=restored(&c,Some(&reset))?.unwrap();
+        assert!(original.contains("preserve") && !original.contains(&p.local_key));
+        Ok(())
+    }
+    #[test]
+    fn report_only_safe_codes_and_refuse_bad_input_even_for_force() -> Result<()> {
+        let d=tempfile::tempdir()?;
+        let mut c=codex(&fixture(),d.path().join("config.toml"),d.path())?;
+        let owner=c.after.clone();
+        for (file,reason) in [
+            (format!("profile='private-name'\n{owner}"),"profile"),
+            ("model = [".to_string(),"config_parse")
+        ] {
+            for mode in [SyncMode::Check,SyncMode::Normal,SyncMode::Force] {
+                let e=super::plan_model(&mut c,&file,1,Some("lab/code"),mode).unwrap_err();
+                assert_eq!(e.downcast_ref::<SyncIssue>().unwrap().0,reason);
+                assert!(!e.to_string().contains("private-name"));
+                assert!(c.pending.is_none());
+            }
+        }
+        let file=format!("model='private-name'\n{owner}");
+        let e=super::plan_model(&mut c,&file,0,None,SyncMode::Check).unwrap_err();
+        assert_eq!(e.downcast_ref::<SyncIssue>().unwrap().0,"model");
+        let fixed=super::plan_model(&mut c,&file,0,None,SyncMode::Force)?.unwrap();
+        assert!(toml(&fixed)?.get("model").is_none());
+        Ok(())
+    }
+    #[test]
+    fn backups_keep_both_original_files_private_and_do_not_overwrite() -> Result<()> {
+        let d=tempfile::tempdir()?;
+        fs::write(d.path().join("managed.json"),"[]\n")?;
+        for _ in 0..2 { backup_model(d.path(),"model='old'\n")?; }
+        let mut count=0;
+        for item in fs::read_dir(d.path().join("sync-backups"))? {
+            let path=item?.path();
+            assert_eq!(fs::read_to_string(path.join("config.toml"))?,"model='old'\n");
+            assert_eq!(fs::read_to_string(path.join("managed.json"))?,"[]\n");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                for file in [path.clone(),path.join("config.toml"),path.join("managed.json")] {
+                    assert_eq!(fs::metadata(file)?.permissions().mode()&0o077,0);
+                }
+            }
+            count+=1;
+        }
+        assert_eq!(count,2);
         Ok(())
     }
     #[test]

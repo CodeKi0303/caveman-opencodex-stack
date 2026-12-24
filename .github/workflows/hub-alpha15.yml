@@ -1,0 +1,71 @@
+name: Verify CaveCodex Hub Alpha.15
+on:
+  push:
+    branches: ['release/publish-v2.0.0-alpha.15']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+      CARGO_TERM_COLOR: never
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set release path mapping
+        shell: pwsh
+        run: |
+          "RUSTFLAGS=--remap-path-prefix=$env:GITHUB_WORKSPACE=. --remap-path-prefix=$env:USERPROFILE=/builder" >> $env:GITHUB_ENV
+          rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target/release
+          key: hub15-msvc-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            hub15-msvc-${{ hashFiles('Cargo.lock') }}-
+            hub15-msvc-
+      - name: Test Windows control panel and client
+        run: cargo test --locked --release -p caveman-client -p caveman-windows
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target/x86_64-unknown-linux-musl/release
+            target/release
+          key: hub15-linux-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            hub15-linux-
+      - name: Build the client and check safe CLI modes
+        run: |
+          set -euo pipefail
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update -qq
+          sudo apt-get install -y musl-tools
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=. --remap-path-prefix=$HOME=/builder"
+          cargo build --locked --release --target x86_64-unknown-linux-musl -p caveman-client --bin caveman-client
+          client=target/x86_64-unknown-linux-musl/release/caveman-client
+          "$client" --version | grep -F '2.0.0-alpha.15'
+          for arg in force check confirm; do "$client" sync-settings --help | grep -F -- "--$arg"; done
+          ! "$client" sync-settings --force
