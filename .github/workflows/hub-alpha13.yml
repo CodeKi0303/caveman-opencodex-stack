@@ -36,19 +36,25 @@ jobs:
             hub13-msvc-
       - name: Test Windows control panel and client
         run: cargo test --locked --release -p caveman-client -p caveman-windows
-      - name: Test native windows and all DPI levels in a temporary profile
+      - name: Connect, restore and reapply in clean and existing Windows profiles
         shell: pwsh
         run: |
-          $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "hub-test-$env:GITHUB_RUN_ID")
-          $env:CAVEMAN_UI_CHECK="empty-local-profile"
-          $env:CAVEMAN_CLIENT_HOME="$sandbox\client"
-          $env:CODEX_HOME="$sandbox\codex"
-          $env:CLAUDE_CONFIG_DIR="$sandbox\claude"
-          $env:CLAUDE_USER_DATA_DIR="$sandbox\desktop"
-          $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER="$sandbox\no-web-engine"
-          cargo test --locked --release -p caveman-windows --lib -- control::tests::native_control_room --ignored --exact --test-threads=1 --nocapture
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Test-Path "$sandbox\client\active") -or (Test-Path "$sandbox\codex\auth.json")) { throw 'Unexpected profile writes' }
+          $bundle = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "cli-$env:GITHUB_RUN_ID")
+          $name = "codex-0.177.4-win32-x64.tgz"
+          curl.exe --retry 3 -fsSL "https://registry.npmjs.org/@openai/codex/-/$name" -o "$bundle\$name"
+          if ((Get-FileHash "$bundle\$name").Hash -ne "1974a4c0f4d21b92f01a957c4f98b638abf82c98232c66830743048e4dcbffb1") { throw 'CLI digest mismatch' }
+          foreach ($kind in @("existing","fresh")) {
+            $sandbox = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "port-test-$kind-$env:GITHUB_RUN_ID")
+            $env:CAVEMAN_PORT_TEST="isolated-only"
+            $env:CAVEMAN_CLIENT_HOME="$sandbox\client"
+            $env:CODEX_HOME="$sandbox\codex"
+            $env:CLAUDE_CONFIG_DIR="$sandbox\claude"
+            $env:CLAUDE_USER_DATA_DIR="$sandbox\claude-data"
+            $env:LOCALAPPDATA="$sandbox\Local"
+            if ($kind -eq "fresh") { $env:CAVEMAN_TEST_CLI_BUNDLE="$bundle" }
+            cargo test --locked --release -p caveman-windows --lib -- control::local_bridge::tests::connect_codex_with_busy_port --ignored --exact --test-threads=1 --nocapture
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - uses: actions/download-artifact@v4
         with:
           name: hub-tools
@@ -70,3 +76,71 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: hub-tools
+          path: hub-tools
+          run-id: 51503992559
+          github-token: ${{ github.token }}
+      - name: Verify enrollment with the actual shipping client
+        run: |
+          set -euo pipefail
+          cargo fmt --all --check
+          cmp hub-tools/bootstrap.rs crates/windows/src/bootstrap.rs
+          echo "1f95dae263cc54964dfc4b7c3fe5b804ad76d879f4f3a299b04f91ff908dca19  hub-tools/caveman-linux-x86_64.tar.gz" | sha256sum -c -
+          tar -xzf hub-tools/caveman-linux-x86_64.tar.gz bin/caveman-client
+          CAVEMAN_TEST_CLIENT="$PWD/bin/caveman-client" python3 tests/v2/pc_enrollment.py -v
+      - name: Verify offline CLI installation, updates and recovery
+        run: |
+          set -euo pipefail
+          mkdir cli
+          export CAVEMAN_TEST_CLI_BUNDLE="$PWD/cli"
+          for ver in 0.177.3 0.177.4; do
+            file="codex-$ver-linux-x64.tgz"
+            curl -fLsS --retry 3 "https://registry.npmjs.org/@openai/codex/-/$file" -o "cli/$file"
+          done
+          echo '1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008  cli/codex-0.177.3-linux-x64.tgz' | sha256sum -c -
+          echo '59e1a39c26fefa79dc757aaaa0bdcb5416d68b0cb27f0f810b63f653c3709182  cli/codex-0.177.4-linux-x64.tgz' | sha256sum -c -
+          python3 tests/v2/pc_device_login.py -v
+          python3 tests/v2/pc_cli_packages.py -v
+          node --test tests/v2/*test.cjs
+  assemble:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-patch
+          path: ready
+      - name: Assemble and validate full and incremental releases
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.0.0-alpha.12/caveman-windows-x86_64.zip" -o alpha12.zip
+          echo 'd871b9979eea9b69a65a56295e292a4532d752769abafe62092147ae184445a0  alpha12.zip' | sha256sum -c -
+          mkdir parts assembled
+          unzip -q ready/caveman-windows-alpha12-patch.zip -d parts
+          python3 scripts/v2/package-hub.py --base alpha12.zip --linux parts/caveman-linux-x86_64.tar.gz --bin parts --output assembled
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          name = 'caveman-windows-alpha12-patch.zip'
+          with ZipFile('ready/'+name) as a, ZipFile('assembled/'+name) as b:
+              assert a.namelist() == b.namelist()
+              assert all(a.read(n)==b.read(n) for n in a.namelist())
+          PY
+          mv assembled/caveman-windows-x86_64.zip ready/
+          mv assembled/CaveCodex-Hub-Alpha13-Windows/{server.oci.tar,caveman-linux-x86_64.tar.gz} ready/
+          cd ready
+          sha256sum caveman-windows-x86_64.zip caveman-windows-alpha12-patch.zip caveman-linux-x86_64.tar.gz server.oci.tar > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
