@@ -584,6 +584,23 @@ pub(in crate::control) fn integration(h: HWND) -> Result<()> {
         assert!(shown.contains(n), "missing context figure {n}");
     }
     preview("models")?;
+    press(Tap::View(Sync(0)));
+    assert!(format!("{:?}", current().drawings).contains("model_catalog_json"));
+    assert!(
+        current()
+            .buttons
+            .iter()
+            .any(|b| b.tap == Tap::Run(MODEL_FORCE))
+    );
+    press(Tap::Back);
+    press(Tap::View(Sync(1)));
+    assert!(
+        !current()
+            .buttons
+            .iter()
+            .any(|b| b.tap == Tap::Run(MODEL_FORCE))
+    );
+    press(Tap::Back);
     press(Tap::View(Models));
     unsafe {
         SendMessageW(item(h, CHOOSE_MODEL), CB_SETCURSEL, 0, 0);
@@ -625,6 +642,8 @@ pub(in crate::control) fn integration(h: HWND) -> Result<()> {
     assert!(actions::permitted(MODEL_EDITOR, MODEL_FORCE));
     assert!(actions::permitted(APPS, MODEL_FORCE));
     assert!(actions::permitted(CLIENTS, PC_FORCE));
+    assert!(!actions::permitted(POD_HUB, PC_FORCE));
+    assert!(!actions::permitted(CLIENTS, HUB_CHECK));
     assert!(!actions::permitted(CLIENTS, MODEL_FORCE));
     assert!(!actions::permitted(MODEL_EDITOR, PC_FORCE));
     assert!(!actions::permitted(DASH, DELETE_CONFIRM));
