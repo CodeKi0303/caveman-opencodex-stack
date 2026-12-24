@@ -1,6 +1,5 @@
-//! Join a pre-existing Linux registration through its *own* SSH issuer.
-//! This operation only issues a fresh Windows device. The Linux client,
-//! original Windows enrollment, account store and firewall are untouched.
+//! Reconcile a Hub-managed child with the current gateway. Owner-issued
+//! profiles use the separate, read-only Linux inspection and Windows join.
 use super::*;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -102,20 +101,146 @@ fn check(target: &Target, p: &client::Profile, request: &Value) -> Result<Option
     let mut q = request.clone();
     q["op"] = json!("check-binding");
     let info = target.call(&q, None)?;
+    owner_link(target, p, &q, &info)
+}
+fn owner_link(
+    target: &Target,
+    p: &client::Profile,
+    q: &Value,
+    info: &Value,
+) -> Result<Option<Offer>> {
     match info["binding"].as_str() {
         Some("new" | "current" | "manual") => Ok(None),
-        Some("owner") => Ok(Some(owner_offer(target, p, &q, &info)?)),
+        Some("owner") => Ok(Some(owner_offer(target, p, q, info)?)),
         Some("other") => anyhow::bail!("{}", mismatch()),
         _ => anyhow::bail!("{}", changed()),
     }
 }
+fn review(
+    target: &Target,
+    request: &mut Value,
+    info: &Value,
+    approve: impl FnOnce(&str) -> bool,
+) -> Result<Option<String>> {
+    let replace = info["binding"] == "replace";
+    ensure!(replace || info["binding"] == "repair", "{}", changed());
+    let token = info["token"]
+        .as_str()
+        .filter(|v| admin::fingerprint(v))
+        .context(changed())?;
+    let account = info["account"]
+        .as_str()
+        .filter(|v| !v.is_empty() && admin::owner(v))
+        .context(changed())?;
+    let previous = info["previous"]
+        .as_str()
+        .filter(|v| admin::fingerprint(v))
+        .context(changed())?;
+    let pin = request["fingerprint"]
+        .as_str()
+        .filter(|v| admin::fingerprint(v))
+        .context(changed())?;
+    let changes = info["changes"].as_array().context(changed())?;
+    let mut labels = Vec::new();
+    for (key, label) in [
+        ("ip", t("IP 주소", "IP address")),
+        ("port", t("포트", "port")),
+        ("auth", t("인증 방식", "authentication mode")),
+        ("fingerprint", t("인증서", "certificate")),
+        (
+            "membership",
+            t("현재 사용자 그룹의 기기 등록", "current group membership"),
+        ),
+        ("profile", t("저장된 프로필", "saved profile")),
+    ] {
+        if changes.iter().any(|v| v == key) {
+            labels.push(label);
+        }
+    }
+    ensure!(
+        !labels.is_empty()
+            && (replace || (pin == previous && !changes.iter().any(|v| v == "membership"))),
+        "{}",
+        changed()
+    );
+    let detail = format!(
+        "{} · {account}\n{} · {}",
+        target.title(),
+        t("달라진 항목", "Differences"),
+        labels.join(", ")
+    );
+    if request["op"] == "status" {
+        return Ok(Some(format!(
+            "{detail}\n{}",
+            if replace {
+                t(
+                    "새 등록이 필요합니다. 대상 Pod를 확인한 뒤 ‘설치 및 연결…’을 선택하세요. 기존 연결은 유지했습니다.",
+                    "Check the Pod, then choose Install and link to review a new registration. No changes made.",
+                )
+            } else {
+                t(
+                    "기존 등록을 확인했습니다. ‘설치 및 연결…’로 다시 연결하세요.",
+                    "Existing registration verified. Choose Install and link to reconnect.",
+                )
+            }
+        )));
+    }
+    ensure!(request["op"] == "install", "{}", changed());
+    if replace {
+        let mut prompt = format!(
+            "{detail}\n\n{}\n{}:{}\n{} SHA-256\n{previous}\n{} SHA-256\n{pin}\n\n{}",
+            t("현재 Windows에서 선택한 Pod", "Pod selected in Windows"),
+            request["ip"].as_str().context(changed())?,
+            request["port"].as_u64().context(changed())?,
+            t("기존", "Previous"),
+            t("현재", "Current"),
+            t(
+                "같은 등록인지 확인할 수 없습니다. 위 Pod를 신뢰하고 이 기기를 새로 등록할까요? 기존 프로필은 보관하고 이 Linux 계정의 Codex와 브리지를 새 등록으로 전환합니다. 다른 연결이라면 ‘아니요’를 선택하세요.",
+                "Cannot verify the old registration. Trust this Pod and enroll a new device? The previous profile stays saved. Codex and the bridge for this Linux account will switch to the new profile. Choose No if this is not the intended connection."
+            )
+        );
+        if request["auth"] == "forward" {
+            prompt.push_str(t(
+                "\n이 Pod에 Codex 로그인 정보가 전달될 수 있습니다.",
+                "\nThis Pod may receive Codex credentials.",
+            ));
+        }
+        if !approve(&prompt) {
+            return Ok(Some(
+                t(
+                    "새 등록을 취소했습니다. 기존 연결을 유지했습니다.",
+                    "Cancelled. Existing registration unchanged.",
+                )
+                .into(),
+            ));
+        }
+    }
+    request["recover"] = json!(true);
+    request["strategy"] = info["binding"].clone();
+    request["reconnect"] = json!(token);
+    Ok(None)
+}
 pub(super) fn inspect(
     target: &Target,
     p: &client::Profile,
-    request: &Value,
+    request: &mut Value,
+    window: usize,
 ) -> Result<Option<String>> {
     clear();
-    let Some(offer) = check(target, p, request)? else {
+    let mut probe = request.clone();
+    probe["op"] = json!("check-binding");
+    probe["recover"] = json!(true);
+    probe["client_sha"] = json!(bootstrap::client_pins().1);
+    let info = target.call(&probe, None)?;
+    if info["binding"] == "current" && info["reusable"] == true && request["op"] == "install" {
+        request["reusable"] = json!(true);
+    }
+    if matches!(info["binding"].as_str(), Some("repair" | "replace")) {
+        return review(target, request, &info, |message| {
+            confirm(window as HWND, message)
+        });
+    }
+    let Some(offer) = owner_link(target, p, &probe, &info)? else {
         return Ok(None);
     };
     let note = t(
@@ -300,6 +425,50 @@ fn join(o: &Offer) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn status_and_declined_reenrollment_do_not_authorize_changes() {
+        let target = Target::Ssh("test@host".into());
+        let pin = "a".repeat(64);
+        let mut q = json!({"op":"status","fingerprint":pin,"ip":"192.168.0.5","port":18443,"auth":"forward"});
+        let offer = json!({"binding":"replace","account":"test","changes":["membership"],"token":"b".repeat(64),"previous":pin});
+        let before = q.clone();
+        assert!(
+            review(&target, &mut q, &offer, |_| panic!())
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(before, q);
+        q["op"] = json!("install");
+        let before = q.clone();
+        assert!(
+            review(&target, &mut q, &offer, |s| {
+                assert!(s.contains("192.168.0.5:18443") && s.contains("Codex"));
+                false
+            })
+            .unwrap()
+            .is_some()
+        );
+        assert_eq!(before, q);
+        assert!(review(&target, &mut q, &offer, |_| true).unwrap().is_none());
+        assert_eq!(q["strategy"], "replace");
+        assert_eq!(q["reconnect"], offer["token"]);
+    }
+    #[test]
+    fn repair_is_bound_to_the_previous_certificate() {
+        let target = Target::Wsl("Ubuntu".into());
+        let pin = "a".repeat(64);
+        let mut q = json!({"op":"install","fingerprint":pin});
+        let mut offer = json!({"binding":"repair","account":"fixture","changes":["port"],"token":"b".repeat(64),"previous":"c".repeat(64)});
+        assert!(review(&target, &mut q, &offer, |_| panic!()).is_err());
+        offer["previous"] = json!(pin);
+        assert!(
+            review(&target, &mut q, &offer, |_| panic!())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(q["strategy"], "repair");
+        assert_eq!(q["reconnect"], offer["token"]);
+    }
     #[test]
     fn only_the_original_pinned_pod_can_offer_a_join() {
         let fp = "a".repeat(64);

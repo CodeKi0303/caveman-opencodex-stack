@@ -1,4 +1,4 @@
-"""Build a full Hub ZIP or just the upgrade for an Alpha.12 folder."""
+"""Build a full Hub ZIP or just the upgrade for an Alpha.13 folder."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parents[2]
 tools = runpy.run_path(str(Path(__file__).with_name("package-quick-setup.py")))
 digest, hashes = (tools[k] for k in ("digest", "hashes"))
 require, safe_name = tools["require"], tools["safe_name"]
-PREVIOUS = "d871b9979eea9b69a65a56295e292a4532d752769abafe62092147ae184445a0"
-TAG = "2.0.0-alpha.13"
-PREFIX = "CaveCodex-Hub-Alpha13"
+PREVIOUS = "4012554d15ee5db43d37ddce668347e880e6ea5c397286ad76dc10a8cf0690b7"
+TAG = "2.0.0-alpha.14"
+PREFIX = "CaveCodex-Hub-Alpha14"
 NAME = "CaveCodex Hub.exe"
 GUIDE = "docs/CAVECODEX-HUB.ko.md"
 
@@ -35,11 +35,11 @@ def include_file(archive, name, source):
 
 def build(inputs):
     if not inputs.pod_patch:
-        require(inputs.base and digest(inputs.base) == PREVIOUS, "Use the published Alpha.12 Windows ZIP")
+        require(inputs.base and digest(inputs.base) == PREVIOUS, "Use the published Alpha.13 Windows ZIP")
     out = inputs.output.resolve(strict=True)
     folder = out / (PREFIX + "-Windows")
     full = out / "caveman-windows-x86_64.zip"
-    patch = out / "caveman-windows-alpha12-patch.zip"
+    patch = out / "caveman-windows-alpha13-patch.zip"
     sums = out / (PREFIX + "-SHA256SUMS.txt")
     for item in (folder, full, patch, sums):
         require(not item.exists() and not item.is_symlink(), "Use a new destination")
@@ -96,7 +96,7 @@ def build(inputs):
     with ZipFile(inputs.base) as base:
         prior = hashes(base)
         require(prior["server.oci.tar"] == tools["IMAGE_SHA"] and
-                prior[tools["LINUX"]] == "f191d00242c70af3298f1a74b3d6078ce897c24185c96aa5c6b7828f1e6db73f", "Unexpected server files")
+                prior[tools["LINUX"]] == "1f95dae263cc54964dfc4b7c3fe5b804ad76d879f4f3a299b04f91ff908dca19", "Unexpected server files")
         require(all(prior[k] == v for k, v in tools["CLI"].items()), "Unexpected platform archives")
         expected = prior | {n: sha256(b).hexdigest() for n, b in files.items()}
         folder.mkdir()
@@ -137,7 +137,7 @@ def build(inputs):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pod-patch", action="store_true", help="Ship changed files for Alpha.12")
+    parser.add_argument("--pod-patch", action="store_true", help="Ship changed files for Alpha.13")
     parser.add_argument("--base", type=Path)
     for option in ("bin", "linux", "output"):
         parser.add_argument("--" + option, type=Path, required=True)

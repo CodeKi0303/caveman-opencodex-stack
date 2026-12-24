@@ -1,6 +1,6 @@
 # Caveman Personal 시작하기
 
-**v2.0.0-alpha.13 · Windows x64 제어창과 Linux x86-64 개인 Pod · 프리릴리스**
+**v2.0.0-alpha.14 · Windows x64 제어창과 Linux x86-64 개인 Pod · 프리릴리스**
 
 압축을 빈 폴더에 풀고 **ControlRoom.exe**를 실행한다. cli 폴더, Linux 도구, 서버 이미지, 대시보드 폴더를 함께 둔다. [빠른 연결 안내](QUICK-SETUP.ko.md)
 
