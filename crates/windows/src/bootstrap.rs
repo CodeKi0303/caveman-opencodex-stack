@@ -6,8 +6,8 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const ARCHIVE: &str = "caveman-linux-x86_64.tar.gz";
 // Pin the Linux release that ships next to ControlRoom.exe.
-const SHA256: &str = "d65ffe6d6e7cad7ca1960643ffc17fbd821667b1b1cc6fd52b2c74f479c12718";
-const CAVECTL_SHA256: &str = "1c7b2232851780ef0579a5f77b2033417ff4fa97c23240c9228aa7aa2750aa63";
+const SHA256: &str = "f191d00242c70af3298f1a74b3d6078ce897c24185c96aa5c6b7828f1e6db73f";
+const CAVECTL_SHA256: &str = "f8e21fd5f189b829a229b6a6d298f14a2bc0619f8ea44a86196fffbbf1b43d10";
 const ISSUER_SHA256: &str = "f75ffbd56d9b9fdfd0ce70c1cc2f230bb8607c377c191c2ce761ad805cfffccc";
 const SCRIPT: &str = include_str!("bootstrap.sh");
 

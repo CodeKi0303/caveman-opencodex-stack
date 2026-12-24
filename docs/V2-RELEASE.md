@@ -1,33 +1,34 @@
-# CaveCodex Hub v2.0.0-alpha.11 · Pod에 CA 인증서 첨부
+# CaveCodex Hub v2.0.0-alpha.12 · Pod 구성 요소 온라인 업데이트
 
-**Windows 제어창에서 조직의 공개 CA를 선택해 기존 Pod에 적용할 수 있습니다.** 프록시에서 인증서 검증 오류가 발생하면 같은 화면에서 파일을 첨부하세요. 서버 이미지, 로그인과 기기 등록을 유지하며 별도 스크립트가 필요 없습니다.
+**Windows 제어창에서 실행 중인 Pod의 설치 버전과 npm 최신 안정 버전을 비교하고 업데이트할 수 있습니다.** OpenCodex, Caveman CLI, Pod용 Codex CLI를 조회하며 Bun은 해당 OpenCodex가 요구하는 버전에 맞춥니다.
 
 ## 설치와 업데이트
 
 | 사용 환경 | 받을 파일 |
 | --- | --- |
-| Alpha.10 전체 폴더가 있음 | [Windows x64 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.11/caveman-windows-alpha10-patch.zip) |
-| 처음 설치하거나 다른 버전에서 업데이트 | [Windows x64 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.11/caveman-windows-x86_64.zip) |
-| Linux에 직접 설치 | [Linux x86-64 도구](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.11/caveman-linux-x86_64.tar.gz) · [서버 OCI 이미지](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.11/server.oci.tar) |
+| Alpha.11 전체 폴더가 있음 | [Windows x64 패치 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.12/caveman-windows-alpha11-patch.zip) |
+| 처음 설치하거나 다른 버전에서 업데이트 | [Windows x64 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.12/caveman-windows-x86_64.zip) |
+| Linux에 직접 설치 | [Linux x86-64 도구](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.12/caveman-linux-x86_64.tar.gz) · [서버 OCI 이미지](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.12/server.oci.tar) |
 
-기존 제어창에서 작업을 마친 후 창을 닫으세요. 패치는 **Alpha.10 전체 폴더의 복사본에 모두 덮어쓰고**, 전체 ZIP은 새 폴더에 풉니다. `CaveCodex Hub.exe`와 동봉된 `caveman-linux-x86_64.tar.gz`를 같은 폴더에 두세요.
+진행 중인 작업을 마치고 기존 제어창을 닫으세요. 패치는 **Alpha.11 전체 폴더의 복사본**에 모두 덮어씁니다. 전체 ZIP은 새 폴더에 풉니다. `CaveCodex Hub.exe`와 동봉한 `caveman-linux-x86_64.tar.gz`를 같은 폴더에 두세요.
 
-## CA 적용하기
+## 기존 Pod 업데이트하기
 
-1. **SSH로 내 서버 준비 → 접속 확인**에서 Pod를 설치한 계정으로 접속합니다. **내 서버 선택**에서 해당 Pod의 **연결 검사**를 누르세요.
-2. **프록시 및 CA** 또는 **외부 통신 및 CA**를 열고 **CA 인증서 첨부…**를 선택하세요. 외부 연결이 실패하면 프록시 화면이 바로 열릴 수 있습니다.
-3. 조직에서 받은 CRT·CER·PEM·DER 파일을 선택하세요. 이름과 만료일을 확인하고 승인창의 SHA-256 지문을 조직에서 제공한 값과 대조하세요.
-4. **프록시와 CA 검사 후 적용…**으로 두 설정을 함께 적용합니다. 기존 경로를 유지하려면 **CA만 적용…** 또는 **CA 검사 후 적용…**을 사용하세요.
-5. Hub가 임시 HTTPS 검사에 성공한 뒤 선택한 Pod만 다시 시작합니다. 적용 후 검사에 실패하면 이전 설정 복구를 시도합니다. 이후 **CA 교체…** 또는 **CA 제거…**로 관리할 수 있습니다.
+1. **CaveCodex Hub.exe → SSH로 내 서버 준비 → 접속 확인**에서 Pod를 설치한 계정으로 접속합니다.
+2. 실행 중인 Pod를 선택하고 **Pod 구성 및 업데이트 → 업데이트 확인**을 눌러 현재 버전과 업데이트할 버전을 확인합니다.
+3. **업데이트 및 복구 검토**에서 **서버 이미지 칸을 비우고** **백업 후 업데이트…**를 선택합니다. 대상을 확인하고 승인하면 서버가 최신 버전을 다시 조회합니다.
+4. 변경이 있으면 서버가 새 이미지를 빌드하고 검증한 뒤 기존 상태를 백업하고 전환합니다. 연결이 잠시 끊길 수 있습니다. 작업이 끝날 때까지 SSH 연결과 제어창을 유지하세요.
 
-## 신뢰 범위
+모두 최신이면 빌드와 재시작을 건너뜁니다. 조회나 빌드가 실패하면 기존 Pod가 계속 실행됩니다. 전환 후 계정이나 공유 모델 연결을 확인할 수 없으면 이전 상태로 복구를 시도합니다.
 
-- 한 파일에 유효한 X.509 공개 CA 최대 4장, PEM 변환 후에도 128 KiB 이하를 지원합니다. 개인키, PFX·P12, 일반 서버 인증서와 만료된 CA는 받지 않습니다.
-- 선택한 Pod의 다른 HTTPS 서비스도 이 CA를 신뢰할 수 있습니다. Windows 및 Linux의 시스템 신뢰 저장소, 방화벽 규칙, 기존 Pod의 `server.crt`는 변경하지 않습니다.
-- 직접 편집한 파일은 덮어쓰지 않습니다. 프록시 주소만 복원하는 동작과 CA 제거는 독립적입니다. Windows 실행 파일에는 코드 서명이 없습니다.
+## 적용 범위
+
+- 새 Pod는 동봉 이미지로 설치합니다. 특정 이미지로 전환하려면 **서버 이미지**에 신뢰할 수 있는 태그나 다이제스트를 직접 입력하세요.
+- 서버에서 npm에 접근할 수 있어야 합니다. Caveman 바이너리를 새로 설치할 때는 GitHub 릴리스에도 접근할 수 있어야 합니다. 선택한 Pod의 프록시와 추가 CA 설정을 사용합니다.
+- 제어창에서 승인할 때 한 번 적용합니다. 백그라운드 예약은 등록하지 않습니다. Windows와 WSL에서 사용하는 Codex CLI는 **기기 설정**에서 따로 갱신하세요.
 
 ## 검증 범위
 
-Windows의 격리된 제어창과 Ubuntu 24.04의 일반 사용자 Podman 환경에서 시험했습니다. Alpha.10에서 설치한 Pod와 시험용 프록시, 시험용 HTTPS 서버로 인증서 오류를 재현하고, 첨부·교체·제거와 실패 시 복원을 확인했습니다. 운영 계정과 유료 모델 요청은 사용하지 않았습니다.
+실제 npm 조회와 임시 디렉터리 설치를 확인했습니다. 모의 환경에서 버전 비교, 변경 없는 재실행, 실패 시 서비스 유지 및 복구를 검사했습니다. 실제 Windows 제어창과 Podman 서버를 연결한 전체 절차는 검증하지 않았습니다. Windows 실행 파일은 서명되지 않은 시험판입니다.
 
-[사용 안내](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.11/docs/CAVECODEX-HUB.ko.md) · [변경 기록](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.11/CHANGELOG.md) · [SHA256SUMS](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.11/SHA256SUMS) · [태그의 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.11/release/v2.0.0-alpha.11/SHA256SUMS)
+[업데이트와 복구 안내](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.12/docs/POD-UPDATES.ko.md) · [변경 기록](https://github.com/CodeKi0303/caveman-opencodex-stack/blob/v2.0.0-alpha.12/CHANGELOG.md) · [SHA256SUMS](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.12/SHA256SUMS)

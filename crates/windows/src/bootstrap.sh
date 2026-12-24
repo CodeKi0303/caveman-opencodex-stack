@@ -27,7 +27,8 @@ preserve1_control=eb80402e731a8e57b1557e038f1da7787b37814c30715dab0a24b4d826a5e0
 network1_control=07d4602ac33fd53e8b8b6d2626da1efe3252ab563e92000e77b271921e128763
 alpha10_control=07974e5edbe84f42d74ed34b009767d06e50f864b6aa492c7eb303af4ad00229
 alpha11_control=de3565efd20e06bc5148b66c6cfe90c3b9a15a7a52d6884ac121251225925b84
-recognized_control() { [[ $1 == "$alpha11_control" || $1 == "$alpha10_control" || $1 == "$network1_control" || $1 == "$preserve1_control" || $1 == "$oauth1_control" || $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
+pod_update_control=1c7b2232851780ef0579a5f77b2033417ff4fa97c23240c9228aa7aa2750aa63
+recognized_control() { [[ $1 == "$pod_update_control" || $1 == "$alpha11_control" || $1 == "$alpha10_control" || $1 == "$network1_control" || $1 == "$preserve1_control" || $1 == "$oauth1_control" || $1 == "$alpha6_control" || $1 == "$personal1_control" || $1 == "$alpha4_control" || $1 == "$alpha3_control" || $1 == "$alpha1_control" || $1 == "$alpha2_control" || $1 == "$previous_probe_control" || $1 == "$old_control" || $1 == "$personal_control" || $1 == "$deletion_control" || $1 == "$remote_control" || $1 == "${tool_digest,,}" ]]; }
 case "$mode" in inspect|install|issuer|controller|maintenance) ;; *) exit 2 ;; esac
 fail() { printf 'CAVE2_ERROR|%s\n' "$1"; exit 1; }
 caller=$(id -un) || fail invalid_owner

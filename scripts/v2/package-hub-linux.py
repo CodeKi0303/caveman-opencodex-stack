@@ -32,7 +32,7 @@ def prepare(base, control, output):
     binaries = tools["BINARIES"] | {"bin/cavectl": controller}
     binary = control.read_bytes()
     require(binary.startswith(b"\x7fELF\x02\x01") and binary[18:20] == b"\x3e\x00"
-            and b"2.0.0-alpha.11" in binary and b"CA settings changed" in binary
+            and b"2.0.0-alpha.12" in binary and b"CA settings changed" in binary
             and b"npm version check failed" in binary,
             "Expected the new Linux x86-64 controller")
     require(not any(p in binary.lower() for p in
@@ -41,7 +41,7 @@ def prepare(base, control, output):
     changes = {"bin/cavectl": binary}
     for doc in ["README.md", "CHANGELOG.md", "docs/V2-LINUX.md", "docs/V2-WINDOWS.md",
                 "docs/V2-RELEASE.md", "docs/CAVECODEX-HUB.ko.md", "docs/POD-CONNECTIVITY.ko.md",
-                "docs/KEEP-CONNECTIONS.ko.md", "docs/POD-UPDATES.ko.md"]:
+                "docs/KEEP-CONNECTIONS.ko.md", "docs/POD-UPDATES.ko.md", "docs/QUICK-SETUP.ko.md"]:
         changes[doc] = (ROOT / doc).read_bytes().replace(b"\r\n", b"\n")
     files = {}
     with tarfile.open(base) as old:

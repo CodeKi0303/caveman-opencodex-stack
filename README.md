@@ -1,13 +1,13 @@
 # CaveCodex Hub
 
-**v2.0.0-alpha.11 기반 · Windows x64 Pod 업데이트 패치**
+**v2.0.0-alpha.12 프리릴리스 · Pod 구성 요소 온라인 업데이트**
 
 **Pod 구성 및 업데이트 → 업데이트 확인**에서 실행 중인 Pod의 버전과 npm 최신 안정 버전을 비교합니다.
 **업데이트 및 복구 검토**에서 서버 이미지 칸을 비우고 **백업 후 업데이트…**를 선택하면
 OpenCodex, Caveman, Pod용 Codex CLI와 필요한 Bun을 자동으로 갱신합니다. 변경이 없으면 서버를 재시작하지 않습니다.
-[패치 적용 방법과 검증 범위](docs/POD-UPDATES.ko.md)
+[설치와 업데이트 방법](docs/POD-UPDATES.ko.md)
 
-아래 Alpha.11 배포 링크는 패치를 적용하기 전의 기본 설치본입니다.
+Alpha.11 사용자는 전체 폴더를 복사한 뒤 복사본에 패치를 덮어쓰세요. 처음 설치하거나 다른 버전을 사용하는 경우 전체 ZIP을 새 폴더에 풉니다.
 
 **조직의 공개 CA가 필요할 때** 기존 Pod의 **연결 검사 → 프록시 및 CA → CA 인증서 첨부…**에서 파일을 선택하세요. 임시 검사 후 해당 Pod에만 적용할 수 있습니다. [인증서 적용과 제거](docs/CAVECODEX-HUB.ko.md)
 
@@ -17,7 +17,7 @@ OpenCodex, Caveman, Pod용 Codex CLI와 필요한 Bun을 자동으로 갱신합�
 
 [빠른 연결과 기기별 Codex CLI 로그인·업데이트](docs/QUICK-SETUP.ko.md) · 전체 ZIP을 새 폴더에 풀고 **CaveCodex Hub.exe**를 연다. **SSH로 내 서버 준비 → 접속 확인 → 설치하고 이 PC 연결**을 선택한다. 서버가 있으면 **이 PC 연결**을 선택한다. Windows·WSL·Linux x64의 첫 Codex CLI 설치는 동봉한 0.177.4를 사용하며 Node.js나 npm이 필요 없다.
 
-[Windows 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.11/caveman-windows-x86_64.zip) · [Alpha.10용 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.11/caveman-windows-alpha10-patch.zip) · [릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.11) · [검증 범위](docs/V2-RELEASE.md#검증-범위)
+[Windows 전체 ZIP](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.12/caveman-windows-x86_64.zip) · [Alpha.11용 패치](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/download/v2.0.0-alpha.12/caveman-windows-alpha11-patch.zip) · [릴리스와 체크섬](https://github.com/CodeKi0303/caveman-opencodex-stack/releases/tag/v2.0.0-alpha.12) · [검증 범위](docs/V2-RELEASE.md#검증-범위)
 
 [처음 설치, 개인 Pod 로그인, 공유 모델 연결과 동기화](docs/PERSONAL.md)
 

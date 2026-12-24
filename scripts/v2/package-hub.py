@@ -1,4 +1,4 @@
-"""Build a full Hub ZIP from Alpha.10 or a controller-only patch for Alpha.11."""
+"""Build a full Hub ZIP or just the upgrade for an Alpha.11 folder."""
 import argparse
 from hashlib import sha256
 from pathlib import Path
@@ -6,33 +6,47 @@ import runpy
 import re
 import shutil
 import tarfile
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
 ROOT = Path(__file__).resolve().parents[2]
 tools = runpy.run_path(str(Path(__file__).with_name("package-quick-setup.py")))
-digest, hashes, include = (tools[k] for k in ("digest", "hashes", "include"))
+digest, hashes = (tools[k] for k in ("digest", "hashes"))
 require, safe_name = tools["require"], tools["safe_name"]
-PREVIOUS = "6c4d32d8b9a88f49afed0fcff0cd410744adbb4bbc3af056e8baca7cb3eaeede"
-TAG = "2.0.0-alpha.11"
-PREFIX = "CaveCodex-Hub-Alpha11"
+PREVIOUS = "459d470add561721aa32069c77ab0bf107a0a06f346cd50d81118892a32734dc"
+TAG = "2.0.0-alpha.12"
+PREFIX = "CaveCodex-Hub-Alpha12"
 NAME = "CaveCodex Hub.exe"
 GUIDE = "docs/CAVECODEX-HUB.ko.md"
 
 
+def include_file(archive, name, source):
+    info = ZipInfo(name)
+    info.create_system = 0
+    info.external_attr = 0x20
+    # The full bundle mostly contains archives. Store it without a second
+    # compression pass so reassembling on a different zlib gives the same SHA.
+    if isinstance(source, bytes):
+        info.compress_type = ZIP_STORED if name.endswith((".tar", ".tar.gz", ".tgz")) else ZIP_DEFLATED
+        archive.writestr(info, source)
+    else:
+        with source.open("rb") as src, archive.open(info, "w") as dest:
+            shutil.copyfileobj(src, dest, 1024**2)
+
+
 def build(inputs):
     if not inputs.pod_patch:
-        require(inputs.base and digest(inputs.base) == PREVIOUS, "Use the published Alpha.10 Windows ZIP")
+        require(inputs.base and digest(inputs.base) == PREVIOUS, "Use the published Alpha.11 Windows ZIP")
     out = inputs.output.resolve(strict=True)
     folder = out / (PREFIX + "-Windows")
-    full = folder.with_suffix(".zip")
-    patch = out / (PREFIX + "-patch.zip")
+    full = out / "caveman-windows-x86_64.zip"
+    patch = out / "caveman-windows-alpha11-patch.zip"
     sums = out / (PREFIX + "-SHA256SUMS.txt")
     for item in (folder, full, patch, sums):
         require(not item.exists() and not item.is_symlink(), "Use a new destination")
     source = ROOT / "crates/windows"
     gui = (inputs.bin / "ControlRoom.exe").read_bytes()
-    bridge = None if inputs.pod_patch else (inputs.bin / "Bridge.exe").read_bytes()
-    executables = [gui] if inputs.pod_patch else [gui, bridge]
+    bridge = (inputs.bin / "Bridge.exe").read_bytes()
+    executables = [gui, bridge]
     mark = (source / "assets/hub.ico").read_bytes()
     for exe in executables:
         require(exe.startswith(b"MZ") and "CaveCodex Hub".encode("utf-16le") in exe, "Missing branding")
@@ -57,18 +71,8 @@ def build(inputs):
             require(sha256(tar.extractfile(name).read()).hexdigest() == pins[key], name)
     for pin in (tools["IMAGE_SHA"], *pins.values(), *tools["CLI"].values()):
         require(pin.encode() in gui, "Missing package pin")
-    if inputs.pod_patch:
-        patch = out / "CaveCodex-Hub-v2-Pod-Update.zip"
-        docs = ("docs/POD-UPDATES.ko.md", "docs/KEEP-CONNECTIONS.ko.md", GUIDE)
-        files = {NAME: inputs.bin / "ControlRoom.exe", "ControlRoom.exe": inputs.bin / "ControlRoom.exe",
-                 tools["LINUX"]: inputs.linux, **{doc: ROOT / doc for doc in docs}}
-        with ZipFile(patch, "x") as overlay:
-            for name, path in files.items():
-                include(overlay, name, path)
-        with ZipFile(patch) as overlay:
-            require(hashes(overlay) == {n: digest(p) for n, p in files.items()}, "Patch mismatch")
-        print(patch.name, digest(patch))
-        return
+    require(b"--latest" in gui and b"--check" in gui and "npm 최신".encode() in gui,
+            "Missing online Pod update controls")
     guide = (ROOT / GUIDE).read_bytes().replace(b"\r\n", b"\n")
     require(TAG.encode() in guide, "Verify the Windows guide")
     files = {NAME: gui, "ControlRoom.exe": gui, "Bridge.exe": bridge,
@@ -79,10 +83,19 @@ def build(inputs):
                 "docs/V2-RELEASE.md", "docs/POD-CONNECTIVITY.ko.md", "docs/KEEP-CONNECTIONS.ko.md",
                 "docs/POD-UPDATES.ko.md"):
         files[doc] = (ROOT / doc).read_bytes().replace(b"\r\n", b"\n")
+    if inputs.pod_patch:
+        with ZipFile(patch, "x") as overlay:
+            for name, data in sorted(files.items()):
+                include_file(overlay, name, data)
+        with ZipFile(patch) as overlay:
+            require(hashes(overlay) == {n: sha256(b).hexdigest() for n, b in files.items()},
+                    "Patch mismatch")
+        print(patch.name, digest(patch))
+        return
     with ZipFile(inputs.base) as base:
         prior = hashes(base)
         require(prior["server.oci.tar"] == tools["IMAGE_SHA"] and
-                prior[tools["LINUX"]] == "635f1293a6d9bf2864194a967c3dbb9af0a972050825a9be279cf6b6d5a6f758", "Unexpected server files")
+                prior[tools["LINUX"]] == "47e5cd829e3a4df60a23cb65000360e8820027274026351ccdb45395901a3f24", "Unexpected server files")
         require(all(prior[k] == v for k, v in tools["CLI"].items()), "Unexpected platform archives")
         expected = prior | {n: sha256(b).hexdigest() for n, b in files.items()}
         folder.mkdir()
@@ -99,9 +112,9 @@ def build(inputs):
                         with base.open(name) as original:
                             shutil.copyfileobj(original, dest, 1024**2)
                 require(digest(path) == expected[name], name)
-                include(archive, name, path)
+                include_file(archive, name, path)
                 if name in files:
-                    include(overlay, name, path)
+                    include_file(overlay, name, files[name])
     with ZipFile(full) as archive, ZipFile(patch) as overlay:
         checks = hashes(overlay)
         require(hashes(archive) == expected == prior | checks and checks.keys() == files.keys(),

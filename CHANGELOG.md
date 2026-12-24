@@ -1,6 +1,6 @@
 # 변경 기록
 
-## 미출시 · Windows 제어창에서 Pod 구성 요소 온라인 업데이트
+## 2.0.0-alpha.12 · Windows 제어창에서 Pod 구성 요소 온라인 업데이트
 
 - 업데이트 확인 시 선택한 Pod에서 사용하는 OpenCodex, Caveman CLI, Codex CLI와 Bun 버전을 npm 최신 안정판 및 해당 OpenCodex의 Bun 요구 버전과 비교합니다.
 - 업데이트할 때 이미지 칸을 비우면 버전을 다시 조회하고 변경이 있을 때만 후보 이미지를 빌드합니다. 조회·빌드 실패 시 기존 Pod를 유지합니다.
